@@ -7,7 +7,7 @@ interface PinPromptModalProps {
   description: string;
   submitLabel: string;
   accentVariant?: 'royal' | 'orange';
-  onVerify: (pin: string) => boolean;
+  onVerify: (pin: string) => boolean | Promise<boolean>;
   onSuccess: () => void;
   onClose: () => void;
   errorMessage: string;
@@ -28,6 +28,7 @@ export function PinPromptModal({
 }: PinPromptModalProps) {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
+  const [isVerifying, setIsVerifying] = useState(false);
   const [shakeKey, setShakeKey] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -35,6 +36,7 @@ export function PinPromptModal({
     if (isOpen) {
       setPin('');
       setError('');
+      setIsVerifying(false);
       // Focus hidden/accessible input so desktop keyboard entry works immediately
       const timer = setTimeout(() => {
         inputRef.current?.focus();
@@ -58,37 +60,47 @@ export function PinPromptModal({
   if (!isOpen) return null;
 
   const handleDigit = (digit: string) => {
-    if (pin.length >= PIN_LENGTH) return;
+    if (isVerifying || pin.length >= PIN_LENGTH) return;
     setError('');
     setPin((prev) => prev + digit);
   };
 
   const handleBackspace = () => {
+    if (isVerifying) return;
     setError('');
     setPin((prev) => prev.slice(0, -1));
   };
 
   const handleClear = () => {
+    if (isVerifying) return;
     setError('');
     setPin('');
   };
 
-  const attemptSubmit = (e?: React.FormEvent) => {
+  const attemptSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    if (isVerifying) return;
     if (pin.length === 0) {
       setError('Enter the 5-digit PIN to continue.');
       setShakeKey((k) => k + 1);
       return;
     }
-    if (onVerify(pin)) {
-      setError('');
-      setPin('');
-      onSuccess();
-    } else {
-      setError(errorMessage);
-      setPin('');
-      setShakeKey((k) => k + 1);
-      inputRef.current?.focus();
+
+    setIsVerifying(true);
+    try {
+      const valid = await onVerify(pin);
+      if (valid) {
+        setError('');
+        setPin('');
+        onSuccess();
+      } else {
+        setError(errorMessage);
+        setPin('');
+        setShakeKey((k) => k + 1);
+        inputRef.current?.focus();
+      }
+    } finally {
+      setIsVerifying(false);
     }
   };
 

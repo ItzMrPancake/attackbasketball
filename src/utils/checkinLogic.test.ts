@@ -1,42 +1,51 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ADMIN_SETTINGS_PIN,
   DEFAULT_MEMBER_ROSTER,
-  KIOSK_LAUNCHER_PIN,
+  DEFAULT_SETTINGS,
+  DEMO_QR_PASSES,
+  INITIAL_CHECKIN_LOG,
   clampAutoResetSeconds,
   createCheckInEntry,
+  createEncryptedSaveCode,
   extractMemberCodeFromQrText,
   mergeImportedMembers,
+  parseEncryptedSaveCode,
   parseMemberTextList,
   resolveMemberName,
   sanitizeMemberCode,
   shouldSavePersonalQuickSignIn,
+  sortRosterByCode,
   validateMemberCode,
   verifyAdminPin,
   verifyKioskPin,
 } from './checkinLogic';
+import {
+  decryptJsonPayload,
+  encryptJsonPayload,
+  isEncryptedToken,
+} from './cryptoVault';
 
-test('PIN constants are distinct 5-digit codes', () => {
-  assert.equal(KIOSK_LAUNCHER_PIN, '20142');
-  assert.equal(ADMIN_SETTINGS_PIN, '20895');
-  assert.notEqual(KIOSK_LAUNCHER_PIN, ADMIN_SETTINGS_PIN);
+test('default roster, demo passes, and check-in log start completely empty', () => {
+  assert.equal(DEFAULT_MEMBER_ROSTER.length, 0);
+  assert.equal(DEMO_QR_PASSES.length, 0);
+  assert.equal(INITIAL_CHECKIN_LOG.length, 0);
 });
 
-test('verifyKioskPin accepts only 20142 and rejects 20895', () => {
-  assert.equal(verifyKioskPin('20142'), true);
-  assert.equal(verifyKioskPin(' 20142 '), true);
-  assert.equal(verifyKioskPin('20895'), false);
-  assert.equal(verifyKioskPin('00000'), false);
-  assert.equal(verifyKioskPin(''), false);
+test('verifyKioskPin accepts only 20142 via encrypted PBKDF2 hash and rejects 20895', async () => {
+  assert.equal(await verifyKioskPin('20142'), true);
+  assert.equal(await verifyKioskPin(' 20142 '), true);
+  assert.equal(await verifyKioskPin('20895'), false);
+  assert.equal(await verifyKioskPin('00000'), false);
+  assert.equal(await verifyKioskPin(''), false);
 });
 
-test('verifyAdminPin accepts only 20895 and rejects 20142', () => {
-  assert.equal(verifyAdminPin('20895'), true);
-  assert.equal(verifyAdminPin(' 20895 '), true);
-  assert.equal(verifyAdminPin('20142'), false);
-  assert.equal(verifyAdminPin('12345'), false);
-  assert.equal(verifyAdminPin(''), false);
+test('verifyAdminPin accepts only 20895 via encrypted PBKDF2 hash and rejects 20142', async () => {
+  assert.equal(await verifyAdminPin('20895'), true);
+  assert.equal(await verifyAdminPin(' 20895 '), true);
+  assert.equal(await verifyAdminPin('20142'), false);
+  assert.equal(await verifyAdminPin('12345'), false);
+  assert.equal(await verifyAdminPin(''), false);
 });
 
 test('validateMemberCode rejects empty or short codes and accepts valid ones', () => {
@@ -60,15 +69,17 @@ test('clampAutoResetSeconds bounds values between 1 and 15', () => {
   assert.equal(clampAutoResetSeconds(Number.NaN), 3);
 });
 
-test('createCheckInEntry resolves roster members and falls back cleanly', () => {
+test('createCheckInEntry resolves imported roster members and falls back cleanly', () => {
+  const roster = [{ id: 'mem-1042', name: 'Jordan Bell', code: '1042' }];
   const known = createCheckInEntry({
     memberCode: '1042',
     method: 'qr',
     mode: 'kiosk',
+    roster,
     now: new Date('2026-12-10T15:30:00'),
   });
   assert.equal(known.memberCode, '1042');
-  assert.equal(known.memberName, 'Marcus Vance');
+  assert.equal(known.memberName, 'Jordan Bell');
   assert.equal(known.method, 'qr');
   assert.equal(known.mode, 'kiosk');
 
@@ -76,6 +87,7 @@ test('createCheckInEntry resolves roster members and falls back cleanly', () => 
     memberCode: '9981',
     method: 'keypad',
     mode: 'mobile',
+    roster,
     now: new Date('2026-12-10T15:31:00'),
   });
   assert.equal(custom.memberCode, '9981');
@@ -87,25 +99,39 @@ test('shouldSavePersonalQuickSignIn only saves on mobile mode, never on kiosk mo
   assert.equal(shouldSavePersonalQuickSignIn('kiosk'), false);
 });
 
-test('mergeImportedMembers preserves explicit codes, assigns unique codes to name-only entries, and deduplicates', () => {
-  const result = mergeImportedMembers(DEFAULT_MEMBER_ROSTER, [
+test('sortRosterByCode orders members ascending by numeric-aware code', () => {
+  const sorted = sortRosterByCode([
+    { id: '3', name: 'Chris Paulson', code: '3050' },
+    { id: '1', name: 'Alex Rivera', code: '1020' },
+    { id: '2', name: 'Jordan Bell', code: '204' },
+  ]);
+  assert.deepEqual(
+    sorted.map((m) => m.code),
+    ['204', '1020', '3050']
+  );
+});
+
+test('mergeImportedMembers preserves explicit codes, orders by code, assigns unique codes, and deduplicates', () => {
+  const initial = [{ id: 'mem-2000', name: 'Sam Taylor', code: '2000' }];
+  const result = mergeImportedMembers(initial, [
     { name: 'Jordan Bell' },
     { name: 'Chris Paulson', code: '7741' },
-    { name: 'Marcus Vance' }, // duplicate of existing roster member
-    { name: 'Alex Rivera', code: '1042' }, // collides with existing 1042 -> gets new unique code
+    { name: 'Sam Taylor' }, // duplicate of existing roster member
+    { name: 'Alex Rivera', code: '2000' }, // collides with existing 2000 -> gets new unique code
+    { name: 'Maya Lin', code: '1015' },
   ]);
 
-  assert.equal(result.addedMembers.length, 3);
+  assert.equal(result.addedMembers.length, 4);
   assert.equal(result.skippedCount, 1);
+
+  assert.equal(result.nextRoster[0]?.code, '1015');
+  assert.equal(result.nextRoster[0]?.name, 'Maya Lin');
 
   const chris = result.nextRoster.find((m) => m.name === 'Chris Paulson');
   assert.equal(chris?.code, '7741');
 
-  const jordan = result.nextRoster.find((m) => m.name === 'Jordan Bell');
-  assert.ok(jordan && jordan.code.length >= 4);
-
   const alex = result.nextRoster.find((m) => m.name === 'Alex Rivera');
-  assert.ok(alex && alex.code !== '1042');
+  assert.ok(alex && alex.code !== '2000');
 
   const allCodes = result.nextRoster.map((m) => m.code);
   assert.equal(new Set(allCodes).size, allCodes.length);
@@ -143,4 +169,59 @@ test('parseMemberTextList parses comma, newline, numbered, and code-paired text 
     { code: '8812', name: 'Alex Rivera' },
     { name: 'Maya Lin', code: '5190' },
   ]);
+});
+
+test('encryptJsonPayload and decryptJsonPayload encrypt with AES-GCM and reject tampering', async () => {
+  const secretPayload = { name: 'Jordan Bell', code: '3050' };
+  const token = await encryptJsonPayload(secretPayload);
+
+  assert.equal(isEncryptedToken(token), true);
+  assert.equal(token.includes('Jordan Bell'), false);
+  assert.equal(token.includes('3050'), false);
+
+  const restored = await decryptJsonPayload<typeof secretPayload>(token);
+  assert.deepEqual(restored, secretPayload);
+
+  // Tampering must fail authentication
+  const tampered = `${token.slice(0, -4)}AAAA`;
+  assert.equal(await decryptJsonPayload(tampered), null);
+  assert.equal(await decryptJsonPayload('{"plain":"json"}'), null);
+});
+
+test('createEncryptedSaveCode and parseEncryptedSaveCode roundtrip code-ordered data without plaintext', async () => {
+  const roster = [
+    { id: 'mem-3050', name: 'Jordan Bell', code: '3050' },
+    { id: 'mem-1020', name: 'Alex Rivera', code: '1020' },
+  ];
+  const checkInLog = [
+    {
+      id: 'chk-1',
+      memberCode: '1020',
+      memberName: 'Alex Rivera',
+      method: 'keypad' as const,
+      mode: 'mobile' as const,
+      timestamp: '4:35 PM',
+    },
+  ];
+
+  const saveCode = await createEncryptedSaveCode({
+    roster,
+    checkInLog,
+    settings: { ...DEFAULT_SETTINGS, autoResetSeconds: 5 },
+  });
+
+  assert.equal(saveCode.startsWith('ATK1.'), true);
+  assert.equal(saveCode.includes('Jordan Bell'), false);
+  assert.equal(saveCode.includes('1020'), false);
+
+  const restored = await parseEncryptedSaveCode(saveCode);
+  assert.ok(restored);
+  assert.deepEqual(
+    restored.roster.map((m) => m.code),
+    ['1020', '3050']
+  );
+  assert.equal(restored.checkInLog.length, 1);
+  assert.equal(restored.settings.autoResetSeconds, 5);
+
+  assert.equal(await parseEncryptedSaveCode('ATK1.invalid.code'), null);
 });

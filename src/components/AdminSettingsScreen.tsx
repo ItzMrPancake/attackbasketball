@@ -2,9 +2,13 @@ import React, { useRef, useState } from 'react';
 import {
   ArrowLeft,
   Camera,
+  Check,
   Clock,
+  Copy,
+  Download,
   FlipHorizontal2,
   ImagePlus,
+  KeyRound,
   Loader2,
   LogOut,
   Search,
@@ -23,6 +27,8 @@ import {
   ImportedMemberInput,
   KioskSettings,
   MemberRecord,
+  createEncryptedSaveCode,
+  parseEncryptedSaveCode,
   parseMemberTextList,
 } from '../utils/checkinLogic';
 
@@ -46,6 +52,12 @@ interface AdminSettingsScreenProps {
     skippedCount: number;
   };
   onRemoveMember: (id: string) => void;
+  onClearRoster: () => void;
+  onApplyEncryptedSaveBundle: (bundle: {
+    roster: MemberRecord[];
+    checkInLog: CheckInLogEntry[];
+    settings: KioskSettings;
+  }) => void;
   onBackToCheckIn: () => void;
   onExitKioskMode: () => void;
 }
@@ -79,6 +91,8 @@ export function AdminSettingsScreen({
   onClearLog,
   onImportMembers,
   onRemoveMember,
+  onClearRoster,
+  onApplyEncryptedSaveBundle,
   onBackToCheckIn,
   onExitKioskMode,
 }: AdminSettingsScreenProps) {
@@ -93,6 +107,13 @@ export function AdminSettingsScreen({
   const [importStatus, setImportStatus] = useState('');
   const [rosterSearch, setRosterSearch] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Portable encrypted save code state
+  const [generatedSaveCode, setGeneratedSaveCode] = useState('');
+  const [saveCodeCopied, setSaveCodeCopied] = useState(false);
+  const [restoreCodeInput, setRestoreCodeInput] = useState('');
+  const [saveCodeStatus, setSaveCodeStatus] = useState('');
+  const [saveCodeError, setSaveCodeError] = useState('');
 
   const filteredLog = checkInLog.filter((entry) => {
     if (logFilter === 'all') return true;
@@ -200,6 +221,68 @@ export function AdminSettingsScreen({
     } finally {
       setIsImporting(false);
     }
+  };
+
+  const handleGenerateSaveCode = async () => {
+    setSaveCodeError('');
+    setSaveCodeStatus('');
+    setSaveCodeCopied(false);
+
+    try {
+      const code = await createEncryptedSaveCode({
+        roster,
+        checkInLog,
+        settings,
+      });
+      setGeneratedSaveCode(code);
+      if (navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(code);
+          setSaveCodeCopied(true);
+          setSaveCodeStatus('Encrypted save code generated and copied.');
+          return;
+        } catch {
+          // Clipboard permission may be unavailable; display code directly
+        }
+      }
+      setSaveCodeStatus('Encrypted save code generated below.');
+    } catch {
+      setSaveCodeError('Could not encrypt save code in this browser.');
+    }
+  };
+
+  const handleCopyGeneratedCode = async () => {
+    if (!generatedSaveCode) return;
+    try {
+      await navigator.clipboard?.writeText(generatedSaveCode);
+      setSaveCodeCopied(true);
+      setSaveCodeStatus('Encrypted save code copied.');
+    } catch {
+      setSaveCodeError('Copy blocked by browser—select the code text to copy.');
+    }
+  };
+
+  const handleRestoreFromSaveCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaveCodeError('');
+    setSaveCodeStatus('');
+
+    if (!restoreCodeInput.trim()) {
+      setSaveCodeError('Paste an encrypted save code first.');
+      return;
+    }
+
+    const bundle = await parseEncryptedSaveCode(restoreCodeInput.trim());
+    if (!bundle) {
+      setSaveCodeError('Invalid or corrupted encrypted save code.');
+      return;
+    }
+
+    onApplyEncryptedSaveBundle(bundle);
+    setRestoreCodeInput('');
+    setSaveCodeStatus(
+      `Restored ${bundle.roster.length} member${bundle.roster.length === 1 ? '' : 's'} and ${bundle.checkInLog.length} log entries.`
+    );
   };
 
   return (
@@ -439,6 +522,96 @@ export function AdminSettingsScreen({
                   </div>
                 </div>
               </section>
+
+              {/* Save & Transfer via Encrypted Code (No Database) */}
+              <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+                <div className="flex items-center gap-2.5">
+                  <KeyRound className="w-5 h-5 text-[#173B8F]" aria-hidden="true" />
+                  <div>
+                    <h2 className="font-display text-xl font-bold text-slate-900">
+                      Save &amp; Restore by Code
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      AES-256 encrypted local backup code — no database used.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    onClick={handleGenerateSaveCode}
+                    className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#173B8F] hover:bg-[#112D70] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Download className="w-4 h-4" aria-hidden="true" />
+                    <span>Generate Encrypted Save Code</span>
+                  </button>
+
+                  {generatedSaveCode && (
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          readOnly
+                          value={generatedSaveCode}
+                          aria-label="Generated encrypted save code"
+                          onFocus={(e) => e.currentTarget.select()}
+                          className="flex-1 h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 font-mono text-xs text-slate-700"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleCopyGeneratedCode}
+                          aria-label="Copy encrypted save code"
+                          className="min-w-[44px] min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 transition-colors shrink-0"
+                        >
+                          {saveCodeCopied ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                          )}
+                          <span>{saveCodeCopied ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <form onSubmit={handleRestoreFromSaveCode} className="pt-3 border-t border-slate-100 space-y-2.5">
+                  <label
+                    htmlFor="restore-save-code-input"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Load From Encrypted Save Code
+                  </label>
+                  <textarea
+                    id="restore-save-code-input"
+                    rows={2}
+                    value={restoreCodeInput}
+                    onChange={(e) => {
+                      setSaveCodeError('');
+                      setRestoreCodeInput(e.target.value);
+                    }}
+                    placeholder="Paste ATK1... save code"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#173B8F] focus:bg-white"
+                  />
+                  {saveCodeError && (
+                    <p role="alert" className="text-xs font-medium text-red-600">
+                      {saveCodeError}
+                    </p>
+                  )}
+                  {saveCodeStatus && (
+                    <p role="status" className="text-xs font-medium text-emerald-700">
+                      {saveCodeStatus}
+                    </p>
+                  )}
+                  <button
+                    type="submit"
+                    className="w-full min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-semibold transition-colors"
+                  >
+                    Load Save Code
+                  </button>
+                </form>
+              </section>
             </div>
 
             {/* Right Column: Check-In Log */}
@@ -668,31 +841,46 @@ export function AdminSettingsScreen({
                       Member Roster
                     </h2>
                     <p className="text-sm text-slate-500 tabular-nums">
-                      {roster.length} active member{roster.length === 1 ? '' : 's'}
+                      {roster.length} saved member{roster.length === 1 ? '' : 's'} · ordered by code
                     </p>
                   </div>
                 </div>
 
-                <div className="relative w-full sm:w-64">
-                  <Search
-                    className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="text"
-                    value={rosterSearch}
-                    onChange={(e) => setRosterSearch(e.target.value)}
-                    placeholder="Search name or code..."
-                    aria-label="Search member roster"
-                    className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#173B8F] focus:bg-white"
-                  />
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <div className="relative flex-1 sm:w-56">
+                    <Search
+                      className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      value={rosterSearch}
+                      onChange={(e) => setRosterSearch(e.target.value)}
+                      placeholder="Search name or code..."
+                      aria-label="Search member roster"
+                      className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#173B8F] focus:bg-white"
+                    />
+                  </div>
+                  {roster.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={onClearRoster}
+                      aria-label="Clear member roster"
+                      className="min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:text-red-600 hover:border-red-200 hover:bg-red-50 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Clear</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
               {filteredRoster.length === 0 ? (
                 <div className="px-6 py-16 text-center">
                   <p className="text-sm font-medium text-slate-600">
-                    No matching members found.
+                    {roster.length === 0
+                      ? 'No members saved yet. Import names or a roster list on the left to save by code.'
+                      : 'No matching members found.'}
                   </p>
                 </div>
               ) : (

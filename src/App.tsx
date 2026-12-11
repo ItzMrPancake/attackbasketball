@@ -18,121 +18,144 @@ import {
   clampAutoResetSeconds,
   createCheckInEntry,
   mergeImportedMembers,
+  normalizeCheckInLog,
+  normalizeRoster,
+  normalizeSettings,
   shouldSavePersonalQuickSignIn,
   verifyAdminPin,
   verifyKioskPin,
 } from './utils/checkinLogic';
-
-const SETTINGS_STORAGE_KEY = 'attack_bball_kiosk_settings_v1';
-const ROSTER_STORAGE_KEY = 'attack_bball_member_roster_v1';
-const SAVED_MOBILE_MEMBER_KEY = 'attack_bball_saved_mobile_member_v1';
-
-function loadStoredSettings(): KioskSettings {
-  try {
-    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (!raw) return DEFAULT_SETTINGS;
-    const parsed = JSON.parse(raw) as Partial<KioskSettings>;
-    return {
-      cameraId: parsed.cameraId ?? DEFAULT_SETTINGS.cameraId,
-      cameraFacing:
-        parsed.cameraFacing === 'user' || parsed.cameraFacing === 'environment'
-          ? parsed.cameraFacing
-          : DEFAULT_SETTINGS.cameraFacing,
-      scannerEnabled:
-        typeof parsed.scannerEnabled === 'boolean'
-          ? parsed.scannerEnabled
-          : DEFAULT_SETTINGS.scannerEnabled,
-      autoResetSeconds: clampAutoResetSeconds(
-        parsed.autoResetSeconds ?? DEFAULT_SETTINGS.autoResetSeconds
-      ),
-      soundEnabled:
-        typeof parsed.soundEnabled === 'boolean'
-          ? parsed.soundEnabled
-          : DEFAULT_SETTINGS.soundEnabled,
-      mirrorCamera:
-        typeof parsed.mirrorCamera === 'boolean'
-          ? parsed.mirrorCamera
-          : DEFAULT_SETTINGS.mirrorCamera,
-    };
-  } catch {
-    return DEFAULT_SETTINGS;
-  }
-}
-
-function loadStoredRoster(): MemberRecord[] {
-  try {
-    const raw = window.localStorage.getItem(ROSTER_STORAGE_KEY);
-    if (!raw) return DEFAULT_MEMBER_ROSTER;
-    const parsed = JSON.parse(raw) as MemberRecord[];
-    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_MEMBER_ROSTER;
-    return parsed.filter(
-      (m) => m && typeof m.id === 'string' && typeof m.name === 'string' && typeof m.code === 'string'
-    );
-  } catch {
-    return DEFAULT_MEMBER_ROSTER;
-  }
-}
-
-function loadSavedMobileMember(): SavedMobileMember | null {
-  try {
-    const raw = window.localStorage.getItem(SAVED_MOBILE_MEMBER_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<SavedMobileMember>;
-    if (typeof parsed.code === 'string' && typeof parsed.name === 'string' && parsed.code.length > 0) {
-      return { name: parsed.name, code: parsed.code };
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
+import {
+  DEFAULT_ENCRYPTED_CREDENTIALS,
+  ENCRYPTED_STORAGE_KEYS,
+  EncryptedCredentialVault,
+  loadEncryptedStorage,
+  purgeLegacyPlaintextStorage,
+  removeEncryptedStorage,
+  saveEncryptedStorage,
+} from './utils/cryptoVault';
 
 export default function App() {
   const [screen, setScreen] = useState<ScreenView>('portal');
   const [mode, setMode] = useState<CheckInMode>('mobile');
   const [pinPrompt, setPinPrompt] = useState<'kiosk' | 'admin' | null>(null);
-  const [settings, setSettings] = useState<KioskSettings>(loadStoredSettings);
-  const [roster, setRoster] = useState<MemberRecord[]>(loadStoredRoster);
-  const [savedMobileMember, setSavedMobileMember] = useState<SavedMobileMember | null>(
-    loadSavedMobileMember
-  );
+  const [storageHydrated, setStorageHydrated] = useState(false);
+
+  const [settings, setSettings] = useState<KioskSettings>(DEFAULT_SETTINGS);
+  const [roster, setRoster] = useState<MemberRecord[]>(DEFAULT_MEMBER_ROSTER);
+  const [savedMobileMember, setSavedMobileMember] = useState<SavedMobileMember | null>(null);
   const [checkInLog, setCheckInLog] = useState<CheckInLogEntry[]>(INITIAL_CHECKIN_LOG);
+  const [authCredentials, setAuthCredentials] = useState<EncryptedCredentialVault>(
+    DEFAULT_ENCRYPTED_CREDENTIALS
+  );
+
   const [pendingQuickConfirmation, setPendingQuickConfirmation] = useState<{
     memberCode: string;
     memberName: string;
     method: CheckInMethod;
   } | null>(null);
 
+  // Hydrate all state from AES-256-GCM encrypted localStorage & clear legacy plaintext data
   useEffect(() => {
-    try {
-      window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
-    } catch {
-      // Ignore storage quota or restricted-mode errors
-    }
-  }, [settings]);
+    let active = true;
+    purgeLegacyPlaintextStorage();
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(ROSTER_STORAGE_KEY, JSON.stringify(roster));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [roster]);
+    (async () => {
+      const [
+        storedSettings,
+        storedRoster,
+        storedLog,
+        storedMobileMember,
+        storedAuth,
+      ] = await Promise.all([
+        loadEncryptedStorage<Partial<KioskSettings>>(ENCRYPTED_STORAGE_KEYS.settings),
+        loadEncryptedStorage<unknown>(ENCRYPTED_STORAGE_KEYS.roster),
+        loadEncryptedStorage<unknown>(ENCRYPTED_STORAGE_KEYS.checkInLog),
+        loadEncryptedStorage<Partial<SavedMobileMember>>(
+          ENCRYPTED_STORAGE_KEYS.savedMobileMember
+        ),
+        loadEncryptedStorage<EncryptedCredentialVault>(
+          ENCRYPTED_STORAGE_KEYS.authCredentials
+        ),
+      ]);
 
-  useEffect(() => {
-    try {
-      if (savedMobileMember) {
-        window.localStorage.setItem(
-          SAVED_MOBILE_MEMBER_KEY,
-          JSON.stringify(savedMobileMember)
-        );
-      } else {
-        window.localStorage.removeItem(SAVED_MOBILE_MEMBER_KEY);
+      if (!active) return;
+
+      if (storedSettings) {
+        setSettings(normalizeSettings(storedSettings));
       }
-    } catch {
-      // Ignore storage quota errors
+
+      if (storedRoster) {
+        setRoster(normalizeRoster(storedRoster));
+      }
+
+      if (storedLog) {
+        setCheckInLog(normalizeCheckInLog(storedLog));
+      }
+
+      if (
+        storedMobileMember &&
+        typeof storedMobileMember.code === 'string' &&
+        typeof storedMobileMember.name === 'string' &&
+        storedMobileMember.code.length > 0
+      ) {
+        setSavedMobileMember({
+          name: storedMobileMember.name,
+          code: storedMobileMember.code,
+        });
+      }
+
+      if (
+        storedAuth &&
+        storedAuth.kiosk?.hash &&
+        storedAuth.kiosk?.salt &&
+        storedAuth.admin?.hash &&
+        storedAuth.admin?.salt
+      ) {
+        setAuthCredentials(storedAuth);
+      } else {
+        await saveEncryptedStorage(
+          ENCRYPTED_STORAGE_KEYS.authCredentials,
+          DEFAULT_ENCRYPTED_CREDENTIALS
+        );
+      }
+
+      if (active) {
+        setStorageHydrated(true);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!storageHydrated) return;
+    void saveEncryptedStorage(ENCRYPTED_STORAGE_KEYS.settings, settings);
+  }, [settings, storageHydrated]);
+
+  useEffect(() => {
+    if (!storageHydrated) return;
+    void saveEncryptedStorage(ENCRYPTED_STORAGE_KEYS.roster, roster);
+  }, [roster, storageHydrated]);
+
+  useEffect(() => {
+    if (!storageHydrated) return;
+    void saveEncryptedStorage(ENCRYPTED_STORAGE_KEYS.checkInLog, checkInLog);
+  }, [checkInLog, storageHydrated]);
+
+  useEffect(() => {
+    if (!storageHydrated) return;
+    if (savedMobileMember) {
+      void saveEncryptedStorage(
+        ENCRYPTED_STORAGE_KEYS.savedMobileMember,
+        savedMobileMember
+      );
+    } else {
+      removeEncryptedStorage(ENCRYPTED_STORAGE_KEYS.savedMobileMember);
     }
-  }, [savedMobileMember]);
+  }, [savedMobileMember, storageHydrated]);
 
   const handleSelectMobileLogin = () => {
     setMode('mobile');
@@ -219,6 +242,20 @@ export default function App() {
     setRoster((prev) => prev.filter((m) => m.id !== id));
   };
 
+  const handleClearRoster = () => {
+    setRoster([]);
+  };
+
+  const handleApplyEncryptedSaveBundle = (bundle: {
+    roster: MemberRecord[];
+    checkInLog: CheckInLogEntry[];
+    settings: KioskSettings;
+  }) => {
+    setRoster(bundle.roster);
+    setCheckInLog(bundle.checkInLog);
+    setSettings(bundle.settings);
+  };
+
   const handleUpdateSettings = (partial: Partial<KioskSettings>) => {
     setSettings((prev) => ({
       ...prev,
@@ -271,32 +308,34 @@ export default function App() {
           onClearLog={() => setCheckInLog([])}
           onImportMembers={handleImportMembers}
           onRemoveMember={handleRemoveMember}
+          onClearRoster={handleClearRoster}
+          onApplyEncryptedSaveBundle={handleApplyEncryptedSaveBundle}
           onBackToCheckIn={() => setScreen('checkin')}
           onExitKioskMode={handleExitKioskMode}
         />
       )}
 
-      {/* Kiosk Launcher PIN Prompt (20142 only) */}
+      {/* Kiosk Launcher PIN Prompt */}
       <PinPromptModal
         isOpen={pinPrompt === 'kiosk'}
         title="Kiosk Launcher PIN"
         description="Enter the 5-digit Kiosk PIN to unlock front-desk mode."
         submitLabel="Unlock Kiosk"
         accentVariant="orange"
-        onVerify={verifyKioskPin}
+        onVerify={(pin) => verifyKioskPin(pin, authCredentials)}
         onSuccess={handleKioskUnlocked}
         onClose={() => setPinPrompt(null)}
         errorMessage="Incorrect Kiosk PIN. Please try again."
       />
 
-      {/* Admin Settings PIN Prompt (20895 only) */}
+      {/* Admin Settings PIN Prompt */}
       <PinPromptModal
         isOpen={pinPrompt === 'admin'}
         title="Admin Settings PIN"
         description="Enter the 5-digit Admin PIN to access kiosk controls."
         submitLabel="Open Settings"
         accentVariant="royal"
-        onVerify={verifyAdminPin}
+        onVerify={(pin) => verifyAdminPin(pin, authCredentials)}
         onSuccess={handleAdminUnlocked}
         onClose={() => setPinPrompt(null)}
         errorMessage="Incorrect Admin PIN. Please try again."

@@ -1,5 +1,11 @@
-export const KIOSK_LAUNCHER_PIN = '20142';
-export const ADMIN_SETTINGS_PIN = '20895';
+import {
+  DEFAULT_ENCRYPTED_CREDENTIALS,
+  EncryptedCredentialVault,
+  decryptJsonPayload,
+  encryptJsonPayload,
+  verifyAdminPinEncrypted,
+  verifyKioskPinEncrypted,
+} from './cryptoVault';
 
 export type ScreenView = 'portal' | 'checkin' | 'admin';
 export type CheckInMode = 'mobile' | 'kiosk';
@@ -65,83 +71,42 @@ export const DEFAULT_SETTINGS: KioskSettings = {
   mirrorCamera: false,
 };
 
-export const DEFAULT_MEMBER_ROSTER: MemberRecord[] = [
-  { id: 'mem-1042', name: 'Marcus Vance', code: '1042' },
-  { id: 'mem-2189', name: 'Elena Brooks', code: '2189' },
-  { id: 'mem-3054', name: 'Devon Carter', code: '3054' },
-  { id: 'mem-4410', name: 'Jalen Brooks', code: '4410' },
-  { id: 'mem-5190', name: 'Maya Lin', code: '5190' },
-];
+export const DEFAULT_MEMBER_ROSTER: MemberRecord[] = [];
 
-export const DEMO_QR_PASSES: Array<{ code: string; name: string }> = [
-  { code: '1042', name: 'Marcus Vance' },
-  { code: '2189', name: 'Elena Brooks' },
-  { code: '3054', name: 'Devon Carter' },
-  { code: '4410', name: 'Jalen Brooks' },
-  { code: '5190', name: 'Maya Lin' },
-];
+export const DEMO_QR_PASSES: Array<{ code: string; name: string }> = [];
 
-export const INITIAL_CHECKIN_LOG: CheckInLogEntry[] = [
-  {
-    id: 'seed-1',
-    memberCode: '3054',
-    memberName: 'Devon Carter',
-    method: 'qr',
-    mode: 'kiosk',
-    timestamp: '3:42 PM',
-  },
-  {
-    id: 'seed-2',
-    memberCode: '2189',
-    memberName: 'Elena Brooks',
-    method: 'keypad',
-    mode: 'mobile',
-    timestamp: '3:36 PM',
-  },
-  {
-    id: 'seed-3',
-    memberCode: '1042',
-    memberName: 'Marcus Vance',
-    method: 'qr',
-    mode: 'kiosk',
-    timestamp: '3:28 PM',
-  },
-  {
-    id: 'seed-4',
-    memberCode: '4410',
-    memberName: 'Jalen Brooks',
-    method: 'keypad',
-    mode: 'kiosk',
-    timestamp: '3:15 PM',
-  },
-];
+export const INITIAL_CHECKIN_LOG: CheckInLogEntry[] = [];
 
 /**
- * Verifies the Kiosk Launcher PIN (20142).
- * Strictly rejects the Admin Settings PIN (20895) and any other input.
+ * Verifies the Kiosk Launcher PIN against encrypted PBKDF2-SHA256 credentials.
+ * Strictly rejects the Admin Settings PIN and any other input.
  */
-export function verifyKioskPin(input: string): boolean {
-  const normalized = input.trim();
-  if (normalized === ADMIN_SETTINGS_PIN) {
-    return false;
-  }
-  return normalized === KIOSK_LAUNCHER_PIN;
+export async function verifyKioskPin(
+  input: string,
+  credentials: EncryptedCredentialVault = DEFAULT_ENCRYPTED_CREDENTIALS
+): Promise<boolean> {
+  return verifyKioskPinEncrypted(input, credentials);
 }
 
 /**
- * Verifies the Admin Settings PIN (20895).
- * Strictly rejects the Kiosk Launcher PIN (20142) and any other input.
+ * Verifies the Admin Settings PIN against encrypted PBKDF2-SHA256 credentials.
+ * Strictly rejects the Kiosk Launcher PIN and any other input.
  */
-export function verifyAdminPin(input: string): boolean {
-  const normalized = input.trim();
-  if (normalized === KIOSK_LAUNCHER_PIN) {
-    return false;
-  }
-  return normalized === ADMIN_SETTINGS_PIN;
+export async function verifyAdminPin(
+  input: string,
+  credentials: EncryptedCredentialVault = DEFAULT_ENCRYPTED_CREDENTIALS
+): Promise<boolean> {
+  return verifyAdminPinEncrypted(input, credentials);
 }
 
 export function sanitizeMemberCode(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9-]/g, '').toUpperCase().slice(0, 12);
+}
+
+export function sortRosterByCode(roster: MemberRecord[]): MemberRecord[] {
+  return [...roster].sort((a, b) =>
+    a.code.localeCompare(b.code, undefined, { numeric: true, sensitivity: 'base' })
+  );
 }
 
 export interface MemberValidationResult {
@@ -288,13 +253,13 @@ export function mergeImportedMembers(
       code: finalCode,
     };
 
-    nextRoster.unshift(record);
+    nextRoster.push(record);
     addedMembers.push(record);
   }
 
   return {
-    nextRoster,
-    addedMembers,
+    nextRoster: sortRosterByCode(nextRoster),
+    addedMembers: sortRosterByCode(addedMembers),
     skippedCount,
   };
 }
@@ -418,4 +383,108 @@ export function parseMemberTextList(text: string): ImportedMemberInput[] {
   return results;
 }
 
+export function normalizeSettings(
+  raw: Partial<KioskSettings> | null | undefined
+): KioskSettings {
+  if (!raw || typeof raw !== 'object') return DEFAULT_SETTINGS;
+  return {
+    cameraId: typeof raw.cameraId === 'string' ? raw.cameraId : DEFAULT_SETTINGS.cameraId,
+    cameraFacing:
+      raw.cameraFacing === 'user' || raw.cameraFacing === 'environment'
+        ? raw.cameraFacing
+        : DEFAULT_SETTINGS.cameraFacing,
+    scannerEnabled:
+      typeof raw.scannerEnabled === 'boolean'
+        ? raw.scannerEnabled
+        : DEFAULT_SETTINGS.scannerEnabled,
+    autoResetSeconds: clampAutoResetSeconds(
+      typeof raw.autoResetSeconds === 'number'
+        ? raw.autoResetSeconds
+        : DEFAULT_SETTINGS.autoResetSeconds
+    ),
+    soundEnabled:
+      typeof raw.soundEnabled === 'boolean'
+        ? raw.soundEnabled
+        : DEFAULT_SETTINGS.soundEnabled,
+    mirrorCamera:
+      typeof raw.mirrorCamera === 'boolean'
+        ? raw.mirrorCamera
+        : DEFAULT_SETTINGS.mirrorCamera,
+  };
+}
 
+export function normalizeRoster(raw: unknown): MemberRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const valid = raw
+    .filter(
+      (m): m is MemberRecord =>
+        Boolean(m) &&
+        typeof m === 'object' &&
+        typeof (m as MemberRecord).id === 'string' &&
+        typeof (m as MemberRecord).name === 'string' &&
+        typeof (m as MemberRecord).code === 'string'
+    )
+    .map((m) => ({
+      id: m.id,
+      name: m.name.trim(),
+      code: sanitizeMemberCode(m.code),
+    }))
+    .filter((m) => m.name.length > 0 && m.code.length >= 3);
+
+  return sortRosterByCode(valid);
+}
+
+export function normalizeCheckInLog(raw: unknown): CheckInLogEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (entry): entry is CheckInLogEntry =>
+      Boolean(entry) &&
+      typeof entry === 'object' &&
+      typeof (entry as CheckInLogEntry).id === 'string' &&
+      typeof (entry as CheckInLogEntry).memberCode === 'string' &&
+      typeof (entry as CheckInLogEntry).memberName === 'string' &&
+      ((entry as CheckInLogEntry).method === 'qr' ||
+        (entry as CheckInLogEntry).method === 'keypad') &&
+      ((entry as CheckInLogEntry).mode === 'mobile' ||
+        (entry as CheckInLogEntry).mode === 'kiosk') &&
+      typeof (entry as CheckInLogEntry).timestamp === 'string'
+  );
+}
+
+export interface EncryptedSaveBundle {
+  v: 1;
+  roster: MemberRecord[];
+  checkInLog: CheckInLogEntry[];
+  settings: KioskSettings;
+}
+
+export async function createEncryptedSaveCode(bundle: {
+  roster: MemberRecord[];
+  checkInLog: CheckInLogEntry[];
+  settings: KioskSettings;
+}): Promise<string> {
+  const payload: EncryptedSaveBundle = {
+    v: 1,
+    roster: sortRosterByCode(bundle.roster),
+    checkInLog: bundle.checkInLog,
+    settings: normalizeSettings(bundle.settings),
+  };
+  return encryptJsonPayload(payload);
+}
+
+export async function parseEncryptedSaveCode(code: string): Promise<{
+  roster: MemberRecord[];
+  checkInLog: CheckInLogEntry[];
+  settings: KioskSettings;
+} | null> {
+  const parsed = await decryptJsonPayload<Partial<EncryptedSaveBundle>>(code);
+  if (!parsed || typeof parsed !== 'object' || parsed.v !== 1) {
+    return null;
+  }
+
+  return {
+    roster: normalizeRoster(parsed.roster),
+    checkInLog: normalizeCheckInLog(parsed.checkInLog),
+    settings: normalizeSettings(parsed.settings),
+  };
+}
