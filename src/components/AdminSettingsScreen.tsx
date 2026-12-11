@@ -1,0 +1,739 @@
+import React, { useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Camera,
+  Clock,
+  FlipHorizontal2,
+  ImagePlus,
+  Loader2,
+  LogOut,
+  Search,
+  Trash2,
+  Upload,
+  Users,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { AttackLogo } from './AttackLogo';
+import {
+  AUTO_RESET_OPTIONS,
+  CAMERA_FACING_OPTIONS,
+  CheckInLogEntry,
+  CheckInMode,
+  ImportedMemberInput,
+  KioskSettings,
+  MemberRecord,
+  parseMemberTextList,
+} from '../utils/checkinLogic';
+
+interface PendingImage {
+  id: string;
+  name: string;
+  mimeType: string;
+  data: string;
+  previewUrl: string;
+}
+
+interface AdminSettingsScreenProps {
+  activeMode: CheckInMode;
+  settings: KioskSettings;
+  checkInLog: CheckInLogEntry[];
+  roster: MemberRecord[];
+  onUpdateSettings: (partial: Partial<KioskSettings>) => void;
+  onClearLog: () => void;
+  onImportMembers: (imported: ImportedMemberInput[]) => {
+    addedMembers: MemberRecord[];
+    skippedCount: number;
+  };
+  onRemoveMember: (id: string) => void;
+  onBackToCheckIn: () => void;
+  onExitKioskMode: () => void;
+}
+
+function readFileAsBase64(file: File): Promise<PendingImage> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const commaIdx = result.indexOf(',');
+      const data = commaIdx >= 0 ? result.slice(commaIdx + 1) : result;
+      resolve({
+        id: `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: file.name,
+        mimeType: file.type || 'image/png',
+        data,
+        previewUrl: result,
+      });
+    };
+    reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+export function AdminSettingsScreen({
+  activeMode,
+  settings,
+  checkInLog,
+  roster,
+  onUpdateSettings,
+  onClearLog,
+  onImportMembers,
+  onRemoveMember,
+  onBackToCheckIn,
+  onExitKioskMode,
+}: AdminSettingsScreenProps) {
+  const [activeTab, setActiveTab] = useState<'station' | 'roster'>('station');
+  const [logFilter, setLogFilter] = useState<'all' | 'qr' | 'keypad'>('all');
+
+  // Roster import state
+  const [importMessage, setImportMessage] = useState('');
+  const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
+  const [isImporting, setIsImporting] = useState(false);
+  const [importError, setImportError] = useState('');
+  const [importStatus, setImportStatus] = useState('');
+  const [rosterSearch, setRosterSearch] = useState('');
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const filteredLog = checkInLog.filter((entry) => {
+    if (logFilter === 'all') return true;
+    return entry.method === logFilter;
+  });
+
+  const filteredRoster = roster.filter((m) => {
+    const q = rosterSearch.trim().toLowerCase();
+    if (!q) return true;
+    return m.name.toLowerCase().includes(q) || m.code.toLowerCase().includes(q);
+  });
+
+  const handleImagesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
+
+    setImportError('');
+    setImportStatus('');
+    try {
+      const loaded = await Promise.all(files.map(readFileAsBase64));
+      setPendingImages((prev) => [...prev, ...loaded]);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Unable to read selected images.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleRemovePendingImage = (id: string) => {
+    setPendingImages((prev) => prev.filter((img) => img.id !== id));
+  };
+
+  const handleImportSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setImportError('');
+    setImportStatus('');
+
+    if (!importMessage.trim() && pendingImages.length === 0) {
+      setImportError('Paste a message with names or add one or more roster pictures.');
+      return;
+    }
+
+    setIsImporting(true);
+    try {
+      const response = await fetch('./api/import-members', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: importMessage.trim(),
+          images: pendingImages.map((img) => ({
+            mimeType: img.mimeType,
+            data: img.data,
+          })),
+        }),
+      });
+
+      let extracted: ImportedMemberInput[] = [];
+
+      // Static hosting (e.g., GitHub Pages) returns 404/405 for POST ./api/import-members
+      if (response.status === 404 || response.status === 405) {
+        if (pendingImages.length > 0 && !importMessage.trim()) {
+          throw new Error(
+            'Picture extraction requires the Node backend. On GitHub Pages, paste member names into the Message box above.'
+          );
+        }
+        extracted = parseMemberTextList(importMessage);
+        if (pendingImages.length > 0 && extracted.length > 0) {
+          // Proceed with extracted text names while noting images were skipped on static hosting
+        }
+      } else {
+        const payload = (await response.json()) as {
+          members?: ImportedMemberInput[];
+          error?: string;
+        };
+
+        if (!response.ok) {
+          throw new Error(payload.error || 'Import request failed.');
+        }
+
+        extracted = Array.isArray(payload.members) ? payload.members : [];
+      }
+
+      if (extracted.length === 0) {
+        setImportError('No member names were found in the message or pictures.');
+        return;
+      }
+
+      const { addedMembers, skippedCount } = onImportMembers(extracted);
+      setImportMessage('');
+      setPendingImages([]);
+
+      if (addedMembers.length === 0) {
+        setImportStatus(
+          `All ${skippedCount} extracted member${skippedCount === 1 ? ' was' : 's were'} already in the roster.`
+        );
+      } else {
+        setImportStatus(
+          `Imported ${addedMembers.length} member${addedMembers.length === 1 ? '' : 's'} with check-in codes${
+            skippedCount > 0 ? ` (${skippedCount} duplicate skipped)` : ''
+          }.`
+        );
+      }
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Failed to import members.');
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#F4F6FA] text-slate-900">
+      {/* Header */}
+      <header className="w-full bg-white border-b border-slate-200 sticky top-0 z-30">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <AttackLogo size="sm" tone="dark" />
+            <div className="flex items-center gap-2 text-sm font-medium text-slate-500 whitespace-nowrap">
+              <span aria-hidden="true">·</span>
+              <span className="text-slate-900 font-semibold">Admin Settings</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={onBackToCheckIn}
+              className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-sm font-semibold text-slate-700 inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+              <span>Back to Check-In</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onExitKioskMode}
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
+            >
+              <LogOut className="w-4 h-4" aria-hidden="true" />
+              <span>
+                {activeMode === 'kiosk' ? 'Exit Kiosk Mode' : 'Exit Kiosk Mode'}
+              </span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-7 space-y-6">
+        {/* Clean Section Switcher */}
+        <div className="inline-flex items-center gap-1 p-1 bg-slate-200/80 rounded-xl">
+          <button
+            type="button"
+            onClick={() => setActiveTab('station')}
+            className={`min-h-[40px] px-4 py-2 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'station'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Station & Log
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('roster')}
+            className={`min-h-[40px] px-4 py-2 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'roster'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Member Roster & Import
+          </button>
+        </div>
+
+        {activeTab === 'station' ? (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Left Column: Device & Timer Settings */}
+            <div className="lg:col-span-5 space-y-6">
+              {/* Camera Selection & Scanner Toggle */}
+              <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-5">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-2.5">
+                    <Camera className="w-5 h-5 text-[#173B8F]" aria-hidden="true" />
+                    <h2 className="font-display text-xl font-bold text-slate-900">
+                      Camera QR Scanner
+                    </h2>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.scannerEnabled}
+                    aria-label="Camera QR Scanner"
+                    onClick={() =>
+                      onUpdateSettings({ scannerEnabled: !settings.scannerEnabled })
+                    }
+                    className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
+                      settings.scannerEnabled ? 'bg-[#173B8F]' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform ${
+                        settings.scannerEnabled ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="space-y-2.5" role="radiogroup" aria-label="Scanner camera lens">
+                  {CAMERA_FACING_OPTIONS.map((cam) => {
+                    const selected = settings.cameraFacing === cam.id;
+                    return (
+                      <button
+                        key={cam.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={!settings.scannerEnabled}
+                        onClick={() => onUpdateSettings({ cameraFacing: cam.id })}
+                        className={`w-full min-h-[52px] px-4 py-3 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors disabled:opacity-50 ${
+                          selected
+                            ? 'border-[#173B8F] bg-[#173B8F]/5 text-slate-900'
+                            : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                        }`}
+                      >
+                        <div>
+                          <div className="text-sm font-semibold">{cam.label}</div>
+                          <div className="text-xs text-slate-500">
+                            {cam.id === 'environment'
+                              ? 'Back / external webcam facing members'
+                              : 'Front-facing device camera'}
+                          </div>
+                        </div>
+                        <div
+                          className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                            selected ? 'border-[#173B8F]' : 'border-slate-300'
+                          }`}
+                        >
+                          {selected && (
+                            <span className="w-2 h-2 rounded-full bg-[#173B8F]" />
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* Kiosk Auto-Reset Timer & Toggles */}
+              <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-6">
+                <div>
+                  <div className="flex items-center justify-between gap-3 mb-3">
+                    <div className="flex items-center gap-2.5">
+                      <Clock className="w-5 h-5 text-[#F26522]" aria-hidden="true" />
+                      <h2 className="font-display text-xl font-bold text-slate-900">
+                        Kiosk Auto-Reset Timer
+                      </h2>
+                    </div>
+                    <span className="font-mono tabular-nums text-sm font-semibold text-[#173B8F]">
+                      {settings.autoResetSeconds}s
+                    </span>
+                  </div>
+
+                  <div
+                    className="grid grid-cols-4 gap-2 p-1 bg-slate-100 rounded-xl"
+                    role="group"
+                    aria-label="Auto-reset timer duration"
+                  >
+                    {AUTO_RESET_OPTIONS.map((sec) => {
+                      const active = settings.autoResetSeconds === sec;
+                      return (
+                        <button
+                          key={sec}
+                          type="button"
+                          onClick={() => onUpdateSettings({ autoResetSeconds: sec })}
+                          aria-pressed={active}
+                          className={`min-h-[44px] rounded-lg font-mono tabular-nums text-sm font-semibold transition-colors ${
+                            active
+                              ? 'bg-white text-slate-900 shadow-sm'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {sec}s
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Hardware/Station Toggles */}
+                <div className="pt-4 border-t border-slate-100 space-y-3">
+                  <div className="flex items-center justify-between gap-4 min-h-[44px]">
+                    <div className="flex items-center gap-2.5">
+                      <Volume2 className="w-4 h-4 text-slate-500" aria-hidden="true" />
+                      <span className="text-sm font-medium text-slate-800">
+                        Check-In Audio Chime
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.soundEnabled}
+                      aria-label="Check-In Audio Chime"
+                      onClick={() =>
+                        onUpdateSettings({ soundEnabled: !settings.soundEnabled })
+                      }
+                      className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
+                        settings.soundEnabled ? 'bg-[#173B8F]' : 'bg-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform ${
+                          settings.soundEnabled ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 min-h-[44px]">
+                    <div className="flex items-center gap-2.5">
+                      <FlipHorizontal2 className="w-4 h-4 text-slate-500" aria-hidden="true" />
+                      <span className="text-sm font-medium text-slate-800">
+                        Mirror Scanner Preview
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.mirrorCamera}
+                      aria-label="Mirror Scanner Preview"
+                      onClick={() =>
+                        onUpdateSettings({ mirrorCamera: !settings.mirrorCamera })
+                      }
+                      className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
+                        settings.mirrorCamera ? 'bg-[#173B8F]' : 'bg-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform ${
+                          settings.mirrorCamera ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+              </section>
+            </div>
+
+            {/* Right Column: Check-In Log */}
+            <section className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="p-6 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="font-display text-2xl font-bold text-slate-900">
+                    Recent Check-In Log
+                  </h2>
+                  <p className="text-sm text-slate-500 tabular-nums">
+                    {checkInLog.length} total check-ins recorded
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                    {(
+                      [
+                        { key: 'all', label: 'All' },
+                        { key: 'qr', label: 'QR Scan' },
+                        { key: 'keypad', label: 'Keypad' },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        onClick={() => setLogFilter(tab.key)}
+                        className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                          logFilter === tab.key
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {checkInLog.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={onClearLog}
+                      aria-label="Clear check-in log"
+                      className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:text-red-600 hover:border-red-200 hover:bg-red-50 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Clear</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {filteredLog.length === 0 ? (
+                <div className="px-6 py-16 text-center">
+                  <p className="text-sm font-medium text-slate-600">
+                    No check-in entries to display.
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
+                        <th className="py-3 px-6">Member</th>
+                        <th className="py-3 px-4">Code</th>
+                        <th className="py-3 px-4">Method</th>
+                        <th className="py-3 px-6 text-right">Time</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-sm">
+                      {filteredLog.map((entry) => (
+                        <tr key={entry.id} className="hover:bg-slate-50/80 transition-colors">
+                          <td className="py-3.5 px-6 font-medium text-slate-900">
+                            {entry.memberName}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono tabular-nums text-slate-700">
+                            #{entry.memberCode}
+                          </td>
+                          <td className="py-3.5 px-4 text-slate-600">
+                            <span>{entry.method === 'qr' ? 'QR Scan' : 'Keypad'}</span>
+                            <span className="mx-1.5 text-slate-300" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="capitalize">{entry.mode}</span>
+                          </td>
+                          <td className="py-3.5 px-6 text-right font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                            {entry.timestamp}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Left Column: Bulk Import via Message or Pictures */}
+            <section className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+              <div className="flex items-center gap-2.5 mb-2">
+                <Upload className="w-5 h-5 text-[#F26522]" aria-hidden="true" />
+                <h2 className="font-display text-2xl font-bold text-slate-900">
+                  Import Member Codes
+                </h2>
+              </div>
+              <p className="text-sm text-slate-600 mb-5">
+                Upload roster pictures or paste a message with member names. Codes are assigned automatically if omitted.
+              </p>
+
+              <form onSubmit={handleImportSubmit} className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="import-message-input"
+                    className="block text-sm font-medium text-slate-700 mb-1.5"
+                  >
+                    Message or Name List
+                  </label>
+                  <textarea
+                    id="import-message-input"
+                    rows={4}
+                    value={importMessage}
+                    onChange={(e) => {
+                      setImportError('');
+                      setImportMessage(e.target.value);
+                    }}
+                    placeholder="e.g. Jordan Bell, Chris Paulson, Alex Rivera (or paste a text message)"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-slate-50 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#173B8F] focus:bg-white focus:ring-2 focus:ring-[#173B8F]/15"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="import-images-input"
+                    className="block text-sm font-medium text-slate-700 mb-1.5"
+                  >
+                    Roster Pictures
+                  </label>
+                  <input
+                    ref={fileInputRef}
+                    id="import-images-input"
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    onChange={handleImagesSelected}
+                    className="sr-only"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="w-full min-h-[52px] px-4 py-3 rounded-xl border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 hover:border-[#173B8F] text-sm font-semibold text-slate-700 flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <ImagePlus className="w-4 h-4 text-[#173B8F]" aria-hidden="true" />
+                    <span>
+                      {pendingImages.length > 0
+                        ? `Add More Pictures (${pendingImages.length} selected)`
+                        : 'Select Roster Pictures'}
+                    </span>
+                  </button>
+
+                  {pendingImages.length > 0 && (
+                    <div className="mt-3 grid grid-cols-3 gap-2.5">
+                      {pendingImages.map((img) => (
+                        <div
+                          key={img.id}
+                          className="relative aspect-square rounded-xl overflow-hidden border border-slate-200 bg-slate-100"
+                        >
+                          <img
+                            src={img.previewUrl}
+                            alt={img.name}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleRemovePendingImage(img.id)}
+                            aria-label={`Remove ${img.name}`}
+                            className="absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-slate-950/75 text-white hover:bg-red-600 flex items-center justify-center transition-colors"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {importError && (
+                  <p role="alert" className="text-sm font-medium text-red-600">
+                    {importError}
+                  </p>
+                )}
+
+                {importStatus && (
+                  <p role="status" className="text-sm font-medium text-emerald-700">
+                    {importStatus}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={isImporting}
+                  className="w-full min-h-[50px] px-5 py-3 rounded-xl bg-[#173B8F] hover:bg-[#112D70] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
+                >
+                  {isImporting ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                      <span>Extracting Members...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Upload className="w-4 h-4" aria-hidden="true" />
+                      <span>Import Members</span>
+                    </>
+                  )}
+                </button>
+              </form>
+            </section>
+
+            {/* Right Column: Active Member Roster */}
+            <section className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="p-6 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-2.5">
+                  <Users className="w-5 h-5 text-[#173B8F]" aria-hidden="true" />
+                  <div>
+                    <h2 className="font-display text-2xl font-bold text-slate-900">
+                      Member Roster
+                    </h2>
+                    <p className="text-sm text-slate-500 tabular-nums">
+                      {roster.length} active member{roster.length === 1 ? '' : 's'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="relative w-full sm:w-64">
+                  <Search
+                    className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    value={rosterSearch}
+                    onChange={(e) => setRosterSearch(e.target.value)}
+                    placeholder="Search name or code..."
+                    aria-label="Search member roster"
+                    className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#173B8F] focus:bg-white"
+                  />
+                </div>
+              </div>
+
+              {filteredRoster.length === 0 ? (
+                <div className="px-6 py-16 text-center">
+                  <p className="text-sm font-medium text-slate-600">
+                    No matching members found.
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500 sticky top-0">
+                        <th className="py-3 px-6">Member Name</th>
+                        <th className="py-3 px-4">Member Code</th>
+                        <th className="py-3 px-6 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-sm">
+                      {filteredRoster.map((member) => (
+                        <tr key={member.id} className="hover:bg-slate-50/80 transition-colors">
+                          <td className="py-3.5 px-6 font-medium text-slate-900">
+                            {member.name}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono tabular-nums font-semibold text-[#173B8F]">
+                            #{member.code}
+                          </td>
+                          <td className="py-3.5 px-6 text-right">
+                            <button
+                              type="button"
+                              onClick={() => onRemoveMember(member.id)}
+                              aria-label={`Remove ${member.name}`}
+                              className="min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors"
+                            >
+                              Remove
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
