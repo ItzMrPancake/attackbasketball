@@ -404,6 +404,22 @@ export default function App() {
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         return;
       }
+      if (code === 'auth/unauthorized-domain') {
+        const host =
+          typeof window !== 'undefined' && window.location?.hostname
+            ? window.location.hostname
+            : 'this domain';
+        setCloudAuthError(
+          `Domain "${host}" is not authorized for Google Sign-In on this Firebase project. Add "${host}" in Firebase Console (Authentication → Settings → Authorized domains), or use your own Firebase project ID / the authorized AI Studio app URL.`
+        );
+        return;
+      }
+      if (code === 'auth/popup-blocked') {
+        setCloudAuthError(
+          'Your browser blocked the Google Sign-In popup. Allow popups for this site and try again.'
+        );
+        return;
+      }
       setCloudAuthError(extractReadableError(err, 'Google sign-in failed.'));
     } finally {
       setIsCloudSigningIn(false);
