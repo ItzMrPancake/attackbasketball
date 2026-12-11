@@ -6,11 +6,13 @@ import {
   Clock,
   Copy,
   Download,
+  FileSpreadsheet,
   FlipHorizontal2,
   ImagePlus,
   KeyRound,
   Loader2,
   LogOut,
+  QrCode,
   RotateCcw,
   Search,
   Sparkles,
@@ -21,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { AttackLogo } from './AttackLogo';
+import { MemberQrPassModal } from './QrPassMakerPanel';
 import {
   AUTO_RESET_OPTIONS,
   CAMERA_FACING_OPTIONS,
@@ -29,6 +32,7 @@ import {
   ImportedMemberInput,
   KioskSettings,
   MemberRecord,
+  buildCheckInLogCsv,
   createEncryptedSaveCode,
   parseEncryptedSaveCode,
 } from '../utils/checkinLogic';
@@ -111,6 +115,7 @@ export function AdminSettingsScreen({
 }: AdminSettingsScreenProps) {
   const [activeTab, setActiveTab] = useState<'station' | 'roster'>('station');
   const [logFilter, setLogFilter] = useState<'all' | 'qr' | 'keypad'>('all');
+  const [activeQrModalMember, setActiveQrModalMember] = useState<MemberRecord | null>(null);
 
   // Roster import & AI format state
   const [importMessage, setImportMessage] = useState('');
@@ -301,6 +306,21 @@ export function AdminSettingsScreen({
     );
   };
 
+  const handleExportLogCsv = () => {
+    if (checkInLog.length === 0) return;
+    const csv = buildCheckInLogCsv(checkInLog);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    anchor.href = url;
+    anchor.download = `attack-basketball-checkins-${dateStamp}.csv`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="min-h-screen flex flex-col bg-[#F4F6FA] text-slate-900">
       {/* Header */}
@@ -331,7 +351,7 @@ export function AdminSettingsScreen({
             >
               <LogOut className="w-4 h-4" aria-hidden="true" />
               <span>
-                {activeMode === 'kiosk' ? 'Exit Kiosk Mode' : 'Exit Kiosk Mode'}
+                {activeMode === 'kiosk' ? 'Exit Kiosk Mode' : 'Exit to Portal'}
               </span>
             </button>
           </div>
@@ -362,7 +382,7 @@ export function AdminSettingsScreen({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Member Roster & Import
+            Member Roster
           </button>
         </div>
 
@@ -642,7 +662,7 @@ export function AdminSettingsScreen({
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
                     {(
                       [
@@ -665,6 +685,17 @@ export function AdminSettingsScreen({
                       </button>
                     ))}
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={handleExportLogCsv}
+                    disabled={checkInLog.length === 0}
+                    aria-label="Export recent logins spreadsheet"
+                    className="min-h-[36px] px-3 py-1.5 rounded-lg border border-[#173B8F]/25 bg-[#173B8F]/5 hover:bg-[#173B8F]/10 disabled:opacity-45 disabled:pointer-events-none text-xs font-semibold text-[#173B8F] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Export CSV</span>
+                  </button>
 
                   {checkInLog.length > 0 && (
                     <button
@@ -981,7 +1012,7 @@ export function AdminSettingsScreen({
                         <th className="py-3 px-6 text-right">Action</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100 text-sm">
+                      <tbody className="divide-y divide-slate-100 text-sm">
                       {filteredRoster.map((member) => (
                         <tr key={member.id} className="hover:bg-slate-50/80 transition-colors">
                           <td className="py-3.5 px-6 font-medium text-slate-900">
@@ -991,14 +1022,25 @@ export function AdminSettingsScreen({
                             #{member.code}
                           </td>
                           <td className="py-3.5 px-6 text-right">
-                            <button
-                              type="button"
-                              onClick={() => onRemoveMember(member.id)}
-                              aria-label={`Remove ${member.name}`}
-                              className="min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors"
-                            >
-                              Remove
-                            </button>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setActiveQrModalMember(member)}
+                                aria-label={`QR code for ${member.name}`}
+                                title={`QR code for ${member.name}`}
+                                className="min-w-[36px] min-h-[36px] p-1.5 rounded-lg border border-[#173B8F]/25 bg-[#173B8F]/5 text-[#173B8F] hover:bg-[#173B8F]/10 inline-flex items-center justify-center transition-colors"
+                              >
+                                <QrCode className="w-4 h-4" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onRemoveMember(member.id)}
+                                aria-label={`Remove ${member.name}`}
+                                className="min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors whitespace-nowrap"
+                              >
+                                Remove
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -1010,6 +1052,11 @@ export function AdminSettingsScreen({
           </div>
         )}
       </main>
+
+      <MemberQrPassModal
+        member={activeQrModalMember}
+        onClose={() => setActiveQrModalMember(null)}
+      />
     </div>
   );
 }

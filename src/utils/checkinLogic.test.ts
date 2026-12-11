@@ -6,10 +6,12 @@ import {
   DEMO_QR_PASSES,
   INITIAL_CHECKIN_LOG,
   applyFormattedRoster,
+  buildCheckInLogCsv,
   clampAutoResetSeconds,
   createCheckInEntry,
   createEncryptedSaveCode,
   extractMemberCodeFromQrText,
+  findRosterMemberByCode,
   formatMemberName,
   mergeImportedMembers,
   parseEncryptedSaveCode,
@@ -21,6 +23,7 @@ import {
   validateMemberCode,
   verifyAdminPin,
   verifyKioskPin,
+  verifyRosterCheckIn,
 } from './checkinLogic';
 import {
   decryptJsonPayload,
@@ -269,4 +272,61 @@ test('applyFormattedRoster updates member names while preserving IDs/codes and s
     ]
   );
 });
+
+test('verifyRosterCheckIn rejects empty rosters and unregistered codes, and accepts registered members', () => {
+  const emptyResult = verifyRosterCheckIn('1042', []);
+  assert.equal(emptyResult.valid, false);
+  assert.match(emptyResult.error, /No members have been added/i);
+
+  const roster = [
+    { id: 'mem-1042', name: 'Jordan Bell', code: '1042' },
+    { id: 'mem-ab88', name: 'Alex Rivera', code: 'AB-88' },
+  ];
+
+  const missingResult = verifyRosterCheckIn('9999', roster);
+  assert.equal(missingResult.valid, false);
+  assert.match(missingResult.error, /not on the roster/i);
+
+  const shortResult = verifyRosterCheckIn('12', roster);
+  assert.equal(shortResult.valid, false);
+
+  const validNumeric = verifyRosterCheckIn(' #1042 ', roster);
+  assert.equal(validNumeric.valid, true);
+  if (validNumeric.valid) {
+    assert.equal(validNumeric.member.name, 'Jordan Bell');
+    assert.equal(validNumeric.member.code, '1042');
+  }
+
+  const validAlpha = findRosterMemberByCode('ab-88', roster);
+  assert.equal(validAlpha?.name, 'Alex Rivera');
+});
+
+test('buildCheckInLogCsv formats spreadsheet rows cleanly and neutralizes formula prefixes', () => {
+  const csv = buildCheckInLogCsv([
+    {
+      id: 'chk-1',
+      memberCode: '1042',
+      memberName: 'Bell, Jordan',
+      method: 'qr',
+      mode: 'kiosk',
+      timestamp: '5:12 PM',
+    },
+    {
+      id: 'chk-2',
+      memberCode: '2050',
+      memberName: '=SUM(A1:A2)',
+      method: 'keypad',
+      mode: 'mobile',
+      timestamp: '5:15 PM',
+    },
+  ]);
+
+  assert.equal(csv.startsWith('\uFEFF'), true);
+  const lines = csv.slice(1).split('\r\n');
+  assert.equal(lines.length, 3);
+  assert.equal(lines[0], 'Member Name,Member Code,Method,Mode,Time');
+  assert.equal(lines[1], '"Bell, Jordan",1042,QR Scan,Kiosk,5:12 PM');
+  assert.equal(lines[2], "'=SUM(A1:A2),2050,Keypad,Mobile,5:15 PM");
+});
+
 

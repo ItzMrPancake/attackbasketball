@@ -137,6 +137,56 @@ export function validateMemberCode(raw: string): MemberValidationResult {
   };
 }
 
+export function findRosterMemberByCode(
+  rawCode: string,
+  roster: MemberRecord[]
+): MemberRecord | null {
+  const cleaned = sanitizeMemberCode(rawCode);
+  if (!cleaned) return null;
+  return roster.find((m) => sanitizeMemberCode(m.code) === cleaned) ?? null;
+}
+
+export type RosterCheckInValidation =
+  | { valid: true; member: MemberRecord }
+  | { valid: false; code: string; error: string };
+
+export function verifyRosterCheckIn(
+  rawCode: string,
+  roster: MemberRecord[]
+): RosterCheckInValidation {
+  const formatCheck = validateMemberCode(rawCode);
+  if (!formatCheck.valid) {
+    return {
+      valid: false,
+      code: formatCheck.code,
+      error: formatCheck.error ?? 'Enter a valid member number.',
+    };
+  }
+
+  if (roster.length === 0) {
+    return {
+      valid: false,
+      code: formatCheck.code,
+      error:
+        'No members have been added yet. Ask staff to add your code in Admin Settings.',
+    };
+  }
+
+  const member = findRosterMemberByCode(formatCheck.code, roster);
+  if (!member) {
+    return {
+      valid: false,
+      code: formatCheck.code,
+      error: `Member #${formatCheck.code} is not on the roster.`,
+    };
+  }
+
+  return {
+    valid: true,
+    member,
+  };
+}
+
 export function clampAutoResetSeconds(seconds: number): number {
   if (!Number.isFinite(seconds)) return DEFAULT_SETTINGS.autoResetSeconds;
   return Math.min(15, Math.max(1, Math.round(seconds)));
@@ -146,9 +196,10 @@ export function resolveMemberName(
   code: string,
   roster: MemberRecord[] = DEFAULT_MEMBER_ROSTER
 ): string {
+  const found = findRosterMemberByCode(code, roster);
+  if (found) return found.name;
   const cleaned = sanitizeMemberCode(code);
-  const found = roster.find((m) => m.code === cleaned);
-  return found ? found.name : `Member #${cleaned}`;
+  return `Member #${cleaned}`;
 }
 
 export function formatCheckInTime(date: Date = new Date()): string {
@@ -490,6 +541,35 @@ export function normalizeCheckInLog(raw: unknown): CheckInLogEntry[] {
         (entry as CheckInLogEntry).mode === 'kiosk') &&
       typeof (entry as CheckInLogEntry).timestamp === 'string'
   );
+}
+
+function sanitizeCsvCell(value: string): string {
+  const normalized = value.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const formulaSafe = /^[=+\-@\t\r]/.test(normalized) ? `'${normalized}` : normalized;
+  if (/[",\n]/.test(formulaSafe)) {
+    return `"${formulaSafe.replace(/"/g, '""')}"`;
+  }
+  return formulaSafe;
+}
+
+export function buildCheckInLogCsv(entries: CheckInLogEntry[]): string {
+  const header = ['Member Name', 'Member Code', 'Method', 'Mode', 'Time']
+    .map(sanitizeCsvCell)
+    .join(',');
+
+  const rows = entries.map((entry) =>
+    [
+      entry.memberName,
+      entry.memberCode,
+      entry.method === 'qr' ? 'QR Scan' : 'Keypad',
+      entry.mode === 'kiosk' ? 'Kiosk' : 'Mobile',
+      entry.timestamp,
+    ]
+      .map(sanitizeCsvCell)
+      .join(',')
+  );
+
+  return `\uFEFF${[header, ...rows].join('\r\n')}`;
 }
 
 export interface EncryptedSaveBundle {

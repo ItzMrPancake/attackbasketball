@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   Delete,
   Lock,
-  Settings,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -29,6 +28,10 @@ interface CheckInConfirmation {
   rawQrText?: string;
 }
 
+type CompleteCheckInResult =
+  | { ok: true; confirmation: CheckInConfirmation }
+  | { ok: false; error: string };
+
 interface CheckInScreenProps {
   mode: CheckInMode;
   settings: KioskSettings;
@@ -40,9 +43,10 @@ interface CheckInScreenProps {
     memberCode: string;
     memberName?: string;
     method: CheckInMethod;
-  }) => CheckInConfirmation;
+  }) => CompleteCheckInResult;
   onForgetSavedMember: () => void;
   onRequestAdminSettings: () => void;
+  onRequestExitKiosk: () => void;
   onExitMobileMode: () => void;
 }
 
@@ -56,10 +60,13 @@ export function CheckInScreen({
   onCompleteCheckIn,
   onForgetSavedMember,
   onRequestAdminSettings,
+  onRequestExitKiosk,
   onExitMobileMode,
 }: CheckInScreenProps) {
   const [memberInput, setMemberInput] = useState('');
   const [inputError, setInputError] = useState('');
+  const [qrError, setQrError] = useState('');
+  const lastRejectedQrRef = React.useRef<{ code: string; at: number } | null>(null);
   const [confirmation, setConfirmation] = useState<CheckInConfirmation | null>(
     pendingQuickConfirmation
   );
@@ -87,6 +94,7 @@ export function CheckInScreen({
       setConfirmation(null);
       setMemberInput('');
       setInputError('');
+      setQrError('');
     }, settings.autoResetSeconds * 1000);
 
     return () => {
@@ -95,21 +103,30 @@ export function CheckInScreen({
     };
   }, [confirmation, settings.autoResetSeconds]);
 
+  useEffect(() => {
+    if (!qrError) return;
+    const timeout = window.setTimeout(() => setQrError(''), 4000);
+    return () => window.clearTimeout(timeout);
+  }, [qrError]);
+
   const handleDigitPress = (digit: string) => {
     if (confirmation) return;
     setInputError('');
+    setQrError('');
     setMemberInput((prev) => sanitizeMemberCode(prev + digit));
   };
 
   const handleBackspace = () => {
     if (confirmation) return;
     setInputError('');
+    setQrError('');
     setMemberInput((prev) => prev.slice(0, -1));
   };
 
   const handleClear = () => {
     if (confirmation) return;
     setInputError('');
+    setQrError('');
     setMemberInput('');
   };
 
@@ -123,51 +140,76 @@ export function CheckInScreen({
       return;
     }
 
-    setInputError('');
-    const result = onCompleteCheckIn({
+    const attempt = onCompleteCheckIn({
       memberCode: validation.code,
       method: 'keypad',
     });
+    if (!attempt.ok) {
+      setInputError(attempt.error);
+      return;
+    }
+
+    setInputError('');
+    setQrError('');
     if (settings.soundEnabled) playCheckInChime();
-    setConfirmation(result);
+    setConfirmation(attempt.confirmation);
   };
 
   const handleQuickSignIn = () => {
     if (!savedMobileMember || mode !== 'mobile' || confirmation) return;
-    setInputError('');
-    const result = onCompleteCheckIn({
+    const attempt = onCompleteCheckIn({
       memberCode: savedMobileMember.code,
       memberName: savedMobileMember.name,
       method: 'keypad',
     });
+    if (!attempt.ok) {
+      setInputError(attempt.error);
+      return;
+    }
+
+    setInputError('');
+    setQrError('');
     if (settings.soundEnabled) playCheckInChime();
-    setConfirmation(result);
+    setConfirmation(attempt.confirmation);
   };
 
   const handleQrDetected = useCallback(
     (decodedText: string) => {
-      if (confirmation) return;
+      if (mode !== 'kiosk' || confirmation) return;
       const extracted = extractMemberCodeFromQrText(decodedText);
       if (!extracted) return;
 
-      setInputError('');
-      const result = onCompleteCheckIn({
+      const attempt = onCompleteCheckIn({
         memberCode: extracted.memberCode,
         method: 'qr',
       });
+      if (!attempt.ok) {
+        const now = Date.now();
+        const prev = lastRejectedQrRef.current;
+        if (!prev || prev.code !== extracted.memberCode || now - prev.at > 2500) {
+          lastRejectedQrRef.current = { code: extracted.memberCode, at: now };
+          setQrError(attempt.error);
+        }
+        return;
+      }
+
+      lastRejectedQrRef.current = null;
+      setInputError('');
+      setQrError('');
       if (settings.soundEnabled) playCheckInChime();
       setConfirmation({
-        ...result,
+        ...attempt.confirmation,
         rawQrText: extracted.rawText,
       });
     },
-    [confirmation, onCompleteCheckIn, settings.soundEnabled]
+    [confirmation, mode, onCompleteCheckIn, settings.soundEnabled]
   );
 
   const handleManualReset = () => {
     setConfirmation(null);
     setMemberInput('');
     setInputError('');
+    setQrError('');
   };
 
   const handleCameraFacingChange = (facing: CameraFacing) => {
@@ -200,30 +242,33 @@ export function CheckInScreen({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={onRequestAdminSettings}
-              aria-label="Admin Settings"
-              className="min-h-[44px] px-3 sm:px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs sm:text-sm font-medium text-slate-700 inline-flex items-center gap-1.5 sm:gap-2 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#173B8F]"
-            >
-              <Settings className="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true" />
-              <span>Admin Settings</span>
-              <Lock className="hidden sm:inline-block w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
-            </button>
+            {mode === 'kiosk' && (
+              <button
+                type="button"
+                onClick={onRequestExitKiosk}
+                aria-label="Exit Kiosk Mode"
+                className="min-h-[44px] px-3 sm:px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs sm:text-sm font-medium text-slate-700 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#173B8F]"
+              >
+                <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+                <span>Exit Kiosk</span>
+              </button>
+            )}
           </div>
         </div>
       </header>
 
       {/* Main Check-In Content */}
       <main className="flex-1 flex items-center justify-center px-4 py-6 sm:px-6 sm:py-10">
-        <div className="w-full max-w-5xl">
+        <div className={`w-full ${mode === 'kiosk' ? 'max-w-5xl' : 'max-w-lg'}`}>
           <div className="mb-6 sm:mb-8 flex flex-col sm:flex-row sm:items-end justify-between gap-2">
             <div>
               <h1 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-[#112554]">
                 Member Check-In
               </h1>
               <p className="mt-1 text-sm sm:text-base text-slate-600">
-                Scan your QR member pass or enter your member number below.
+                {mode === 'kiosk'
+                  ? 'Scan your QR member pass or enter your member number below.'
+                  : 'Enter your member number below to check in.'}
               </p>
             </div>
           </div>
@@ -271,16 +316,31 @@ export function CheckInScreen({
             </div>
           )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-            {/* Live Camera QR Code Scanner */}
-            <LiveQrScanner
-              enabled={settings.scannerEnabled}
-              paused={Boolean(confirmation)}
-              cameraFacing={settings.cameraFacing}
-              mirrorCamera={settings.mirrorCamera}
-              onChangeCameraFacing={handleCameraFacingChange}
-              onQrDetected={handleQrDetected}
-            />
+          <div
+            className={
+              mode === 'kiosk'
+                ? 'grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch'
+                : 'grid grid-cols-1 gap-6'
+            }
+          >
+            {/* Live Camera QR Code Scanner (Kiosk mode only) */}
+            {mode === 'kiosk' && (
+              <div className="flex flex-col">
+                <LiveQrScanner
+                  enabled={settings.scannerEnabled}
+                  paused={Boolean(confirmation)}
+                  cameraFacing={settings.cameraFacing}
+                  mirrorCamera={settings.mirrorCamera}
+                  onChangeCameraFacing={handleCameraFacingChange}
+                  onQrDetected={handleQrDetected}
+                />
+                {qrError && (
+                  <p role="alert" className="mt-2.5 px-1 text-sm font-medium text-red-600">
+                    {qrError}
+                  </p>
+                )}
+              </div>
+            )}
 
             {/* Member Code Keypad Card */}
             <section
@@ -377,6 +437,19 @@ export function CheckInScreen({
           </div>
         </div>
       </main>
+
+      {/* Discreet, low-profile Admin Settings trigger at bottom-left */}
+      <footer className="w-full px-6 py-4 flex items-center justify-start">
+        <button
+          type="button"
+          onClick={onRequestAdminSettings}
+          aria-label="Admin Settings"
+          className="min-h-[44px] px-3 py-2 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-600 hover:bg-slate-200/50 inline-flex items-center gap-1.5 opacity-65 hover:opacity-100 transition-all whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#173B8F]"
+        >
+          <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Admin</span>
+        </button>
+      </footer>
 
       {/* Confirmation Popup ("Checked In!") with automatic 3s reset */}
       {confirmation && (

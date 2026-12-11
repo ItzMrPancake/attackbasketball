@@ -25,6 +25,7 @@ import {
   sortRosterByCode,
   verifyAdminPin,
   verifyKioskPin,
+  verifyRosterCheckIn,
 } from './utils/checkinLogic';
 import {
   DEFAULT_ENCRYPTED_CREDENTIALS,
@@ -37,9 +38,18 @@ import {
 } from './utils/cryptoVault';
 
 export default function App() {
+  const [hasStoredKioskLock] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.localStorage) return false;
+    try {
+      return Boolean(window.localStorage.getItem(ENCRYPTED_STORAGE_KEYS.kioskLock));
+    } catch {
+      return false;
+    }
+  });
   const [screen, setScreen] = useState<ScreenView>('portal');
   const [mode, setMode] = useState<CheckInMode>('mobile');
-  const [pinPrompt, setPinPrompt] = useState<'kiosk' | 'admin' | null>(null);
+  const [kioskLocked, setKioskLocked] = useState(false);
+  const [pinPrompt, setPinPrompt] = useState<'kiosk' | 'exit-kiosk' | 'admin' | null>(null);
   const [storageHydrated, setStorageHydrated] = useState(false);
 
   const [settings, setSettings] = useState<KioskSettings>(DEFAULT_SETTINGS);
@@ -58,6 +68,7 @@ export default function App() {
     memberName: string;
     method: CheckInMethod;
   } | null>(null);
+  const [portalError, setPortalError] = useState('');
 
   // Hydrate all state from AES-256-GCM encrypted localStorage & clear legacy plaintext data
   useEffect(() => {
@@ -72,6 +83,7 @@ export default function App() {
         storedLog,
         storedMobileMember,
         storedAuth,
+        storedKioskLock,
       ] = await Promise.all([
         loadEncryptedStorage<Partial<KioskSettings>>(ENCRYPTED_STORAGE_KEYS.settings),
         loadEncryptedStorage<unknown>(ENCRYPTED_STORAGE_KEYS.roster),
@@ -83,6 +95,7 @@ export default function App() {
         loadEncryptedStorage<EncryptedCredentialVault>(
           ENCRYPTED_STORAGE_KEYS.authCredentials
         ),
+        loadEncryptedStorage<{ locked?: boolean }>(ENCRYPTED_STORAGE_KEYS.kioskLock),
       ]);
 
       if (!active) return;
@@ -131,6 +144,12 @@ export default function App() {
           ENCRYPTED_STORAGE_KEYS.authCredentials,
           DEFAULT_ENCRYPTED_CREDENTIALS
         );
+      }
+
+      if (storedKioskLock?.locked === true) {
+        setKioskLocked(true);
+        setMode('kiosk');
+        setScreen('checkin');
       }
 
       if (active) {
@@ -182,16 +201,33 @@ export default function App() {
     }
   }, [savedMobileMember, storageHydrated]);
 
+  useEffect(() => {
+    if (!storageHydrated) return;
+    if (kioskLocked) {
+      void saveEncryptedStorage(ENCRYPTED_STORAGE_KEYS.kioskLock, { locked: true });
+    } else {
+      removeEncryptedStorage(ENCRYPTED_STORAGE_KEYS.kioskLock);
+    }
+  }, [kioskLocked, storageHydrated]);
+
   const handleSelectMobileLogin = () => {
+    setPortalError('');
     setMode('mobile');
     setScreen('checkin');
   };
 
   const handleQuickMobileSignInFromPortal = () => {
     if (!savedMobileMember) return;
+    const rosterCheck = verifyRosterCheckIn(savedMobileMember.code, roster);
+    if (!rosterCheck.valid) {
+      setPortalError(rosterCheck.error);
+      return;
+    }
+
+    setPortalError('');
     const entry = createCheckInEntry({
-      memberCode: savedMobileMember.code,
-      memberName: savedMobileMember.name,
+      memberCode: rosterCheck.member.code,
+      memberName: rosterCheck.member.name,
       method: 'keypad',
       mode: 'mobile',
       roster,
@@ -207,13 +243,28 @@ export default function App() {
   };
 
   const handleRequestKioskLaunch = () => {
+    setPortalError('');
     setPinPrompt('kiosk');
   };
 
   const handleKioskUnlocked = () => {
     setPinPrompt(null);
+    setKioskLocked(true);
+    void saveEncryptedStorage(ENCRYPTED_STORAGE_KEYS.kioskLock, { locked: true });
     setMode('kiosk');
     setScreen('checkin');
+  };
+
+  const handleRequestExitKiosk = () => {
+    setPinPrompt('exit-kiosk');
+  };
+
+  const handleKioskExited = () => {
+    setPinPrompt(null);
+    setKioskLocked(false);
+    removeEncryptedStorage(ENCRYPTED_STORAGE_KEYS.kioskLock);
+    setScreen('portal');
+    setMode('mobile');
   };
 
   const handleRequestAdminSettings = () => {
@@ -229,10 +280,27 @@ export default function App() {
     memberCode: string;
     memberName?: string;
     method: CheckInMethod;
-  }) => {
+  }):
+    | {
+        ok: true;
+        confirmation: {
+          memberCode: string;
+          memberName: string;
+          method: CheckInMethod;
+        };
+      }
+    | { ok: false; error: string } => {
+    const rosterCheck = verifyRosterCheckIn(params.memberCode, roster);
+    if (!rosterCheck.valid) {
+      return {
+        ok: false,
+        error: rosterCheck.error,
+      };
+    }
+
     const entry = createCheckInEntry({
-      memberCode: params.memberCode,
-      memberName: params.memberName,
+      memberCode: rosterCheck.member.code,
+      memberName: rosterCheck.member.name,
       method: params.method,
       mode,
       roster,
@@ -248,9 +316,12 @@ export default function App() {
     }
 
     return {
-      memberCode: entry.memberCode,
-      memberName: entry.memberName,
-      method: entry.method,
+      ok: true,
+      confirmation: {
+        memberCode: entry.memberCode,
+        memberName: entry.memberName,
+        method: entry.method,
+      },
     };
   };
 
@@ -313,19 +384,32 @@ export default function App() {
   };
 
   const handleExitKioskMode = () => {
+    if (mode === 'kiosk' || kioskLocked) {
+      setPinPrompt('exit-kiosk');
+      return;
+    }
     setScreen('portal');
     setMode('mobile');
   };
+
+  if (!storageHydrated && hasStoredKioskLock) {
+    return <div className="min-h-screen bg-[#F4F6FA]" aria-busy="true" />;
+  }
 
   return (
     <>
       {screen === 'portal' && (
         <PortalSelectionScreen
           savedMobileMember={savedMobileMember}
+          portalError={portalError}
           onSelectMobileLogin={handleSelectMobileLogin}
           onQuickMobileSignIn={handleQuickMobileSignInFromPortal}
-          onForgetSavedMember={() => setSavedMobileMember(null)}
+          onForgetSavedMember={() => {
+            setPortalError('');
+            setSavedMobileMember(null);
+          }}
           onRequestKioskLaunch={handleRequestKioskLaunch}
+          onRequestAdminSettings={handleRequestAdminSettings}
         />
       )}
 
@@ -340,6 +424,7 @@ export default function App() {
           onCompleteCheckIn={handleCompleteCheckIn}
           onForgetSavedMember={() => setSavedMobileMember(null)}
           onRequestAdminSettings={handleRequestAdminSettings}
+          onRequestExitKiosk={handleRequestExitKiosk}
           onExitMobileMode={() => setScreen('portal')}
         />
       )}
@@ -374,6 +459,19 @@ export default function App() {
         accentVariant="orange"
         onVerify={(pin) => verifyKioskPin(pin, authCredentials)}
         onSuccess={handleKioskUnlocked}
+        onClose={() => setPinPrompt(null)}
+        errorMessage="Incorrect Kiosk PIN. Please try again."
+      />
+
+      {/* Exit Kiosk Mode PIN Prompt */}
+      <PinPromptModal
+        isOpen={pinPrompt === 'exit-kiosk'}
+        title="Exit Kiosk Mode"
+        description="Enter the 5-digit Kiosk PIN to unlock and exit kiosk mode."
+        submitLabel="Exit Kiosk"
+        accentVariant="orange"
+        onVerify={(pin) => verifyKioskPin(pin, authCredentials)}
+        onSuccess={handleKioskExited}
         onClose={() => setPinPrompt(null)}
         errorMessage="Incorrect Kiosk PIN. Please try again."
       />

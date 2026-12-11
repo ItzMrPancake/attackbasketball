@@ -4,18 +4,22 @@ import { SavedMobileMember } from '../utils/checkinLogic';
 
 interface PortalSelectionScreenProps {
   savedMobileMember: SavedMobileMember | null;
+  portalError?: string;
   onSelectMobileLogin: () => void;
   onQuickMobileSignIn: () => void;
   onForgetSavedMember: () => void;
   onRequestKioskLaunch: () => void;
+  onRequestAdminSettings: () => void;
 }
 
 export function PortalSelectionScreen({
   savedMobileMember,
+  portalError = '',
   onSelectMobileLogin,
   onQuickMobileSignIn,
   onForgetSavedMember,
   onRequestKioskLaunch,
+  onRequestAdminSettings,
 }: PortalSelectionScreenProps) {
   return (
     <div className="min-h-screen flex flex-col bg-[#F4F6FA] text-slate-900">
@@ -68,6 +72,12 @@ export function PortalSelectionScreen({
                   </button>
                 </div>
 
+                {portalError && (
+                  <p role="alert" className="text-sm font-medium text-red-600">
+                    {portalError}
+                  </p>
+                )}
+
                 <button
                   type="button"
                   onClick={onQuickMobileSignIn}
@@ -95,7 +105,7 @@ export function PortalSelectionScreen({
                   Mobile Member Login
                 </h2>
                 <p className="mt-2 text-sm sm:text-base text-slate-600 leading-relaxed">
-                  Check in directly on your phone using your QR pass or member number.
+                  Check in directly on your phone using your member number.
                 </p>
 
                 <button
@@ -112,8 +122,18 @@ export function PortalSelectionScreen({
         </div>
       </main>
 
-      {/* Discreet, low-profile staff Kiosk Mode trigger */}
-      <footer className="w-full px-6 py-4 flex items-center justify-end">
+      {/* Discreet, low-profile staff triggers at bottom corners */}
+      <footer className="w-full px-6 py-4 flex items-center justify-between gap-4">
+        <button
+          type="button"
+          onClick={onRequestAdminSettings}
+          aria-label="Admin Settings"
+          className="min-h-[44px] px-3 py-2 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-600 hover:bg-slate-200/50 inline-flex items-center gap-1.5 opacity-65 hover:opacity-100 transition-all whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#173B8F]"
+        >
+          <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Admin</span>
+        </button>
+
         <button
           type="button"
           onClick={onRequestKioskLaunch}

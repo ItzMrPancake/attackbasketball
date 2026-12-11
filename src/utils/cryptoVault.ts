@@ -265,6 +265,7 @@ export const ENCRYPTED_STORAGE_KEYS = {
   checkInLog: 'attack_bball_log_e1',
   savedMobileMember: 'attack_bball_mobile_pass_e1',
   authCredentials: 'attack_bball_auth_e1',
+  kioskLock: 'attack_bball_kiosk_lock_e1',
 } as const;
 
 export const LEGACY_PLAINTEXT_STORAGE_KEYS = [
