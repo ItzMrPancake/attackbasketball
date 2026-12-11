@@ -5,8 +5,9 @@ import { SavedMobileMember } from '../utils/checkinLogic';
 interface PortalSelectionScreenProps {
   savedMobileMember: SavedMobileMember | null;
   portalError?: string;
+  isQuickSigningIn?: boolean;
   onSelectMobileLogin: () => void;
-  onQuickMobileSignIn: () => void;
+  onQuickMobileSignIn: () => Promise<void> | void;
   onForgetSavedMember: () => void;
   onRequestKioskLaunch: () => void;
   onRequestAdminSettings: () => void;
@@ -15,6 +16,7 @@ interface PortalSelectionScreenProps {
 export function PortalSelectionScreen({
   savedMobileMember,
   portalError = '',
+  isQuickSigningIn = false,
   onSelectMobileLogin,
   onQuickMobileSignIn,
   onForgetSavedMember,
@@ -80,11 +82,16 @@ export function PortalSelectionScreen({
 
                 <button
                   type="button"
-                  onClick={onQuickMobileSignIn}
-                  className="w-full min-h-[54px] px-5 py-3 rounded-xl bg-[#F26522] hover:bg-[#D95314] active:scale-[0.99] text-white font-semibold text-base flex items-center justify-center gap-2.5 transition-all whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F26522]"
+                  onClick={() => void onQuickMobileSignIn()}
+                  disabled={isQuickSigningIn}
+                  className="w-full min-h-[54px] px-5 py-3 rounded-xl bg-[#F26522] hover:bg-[#D95314] disabled:opacity-60 active:scale-[0.99] text-white font-semibold text-base flex items-center justify-center gap-2.5 transition-all whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F26522]"
                 >
                   <UserCheck className="w-5 h-5" aria-hidden="true" />
-                  <span>Quick Sign In · #{savedMobileMember.code}</span>
+                  <span>
+                    {isQuickSigningIn
+                      ? 'Checking In...'
+                      : `Quick Sign In · #${savedMobileMember.code}`}
+                  </span>
                 </button>
 
                 <button

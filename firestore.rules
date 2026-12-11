@@ -1,0 +1,215 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidMemberCode(code) {
+      return code is string && code.size() >= 3 && code.size() <= 12 && code.matches('^[A-Z0-9-]+$');
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'blaise123bull@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll(['code', 'name', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'name', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        isValidMemberCode(data.code) &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 80 &&
+        data.updatedBy is string &&
+        data.updatedBy.size() >= 1 &&
+        data.updatedBy.size() <= 128 &&
+        data.updatedBy == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCheckIn(data) {
+      return data.keys().hasAll([
+          'id',
+          'memberCode',
+          'memberName',
+          'method',
+          'mode',
+          'timestampLabel',
+          'createdByUid',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'memberCode',
+          'memberName',
+          'method',
+          'mode',
+          'timestampLabel',
+          'createdByUid',
+          'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id.size() >= 3 &&
+        data.id.size() <= 64 &&
+        isValidMemberCode(data.memberCode) &&
+        data.memberName is string &&
+        data.memberName.size() >= 1 &&
+        data.memberName.size() <= 80 &&
+        data.method in ['qr', 'keypad'] &&
+        data.mode in ['mobile', 'kiosk'] &&
+        data.timestampLabel is string &&
+        data.timestampLabel.size() >= 1 &&
+        data.timestampLabel.size() <= 32 &&
+        data.createdByUid is string &&
+        data.createdByUid.size() >= 1 &&
+        data.createdByUid.size() <= 128 &&
+        data.createdByUid == request.auth.uid &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidStationSettings(data) {
+      return data.keys().hasAll([
+          'cameraFacing',
+          'scannerEnabled',
+          'autoResetSeconds',
+          'soundEnabled',
+          'mirrorCamera',
+          'updatedBy',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'cameraFacing',
+          'scannerEnabled',
+          'autoResetSeconds',
+          'soundEnabled',
+          'mirrorCamera',
+          'updatedBy',
+          'updatedAt'
+        ]) &&
+        data.cameraFacing in ['environment', 'user'] &&
+        data.scannerEnabled is bool &&
+        data.autoResetSeconds is int &&
+        data.autoResetSeconds >= 1 &&
+        data.autoResetSeconds <= 15 &&
+        data.soundEnabled is bool &&
+        data.mirrorCamera is bool &&
+        data.updatedBy is string &&
+        data.updatedBy.size() >= 1 &&
+        data.updatedBy.size() <= 128 &&
+        data.updatedBy == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminDoc(data) {
+      return data.keys().hasAll(['email', 'addedBy', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'addedBy', 'createdAt']) &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 160 &&
+        data.addedBy is string &&
+        data.addedBy.size() >= 1 &&
+        data.addedBy.size() <= 128 &&
+        data.addedBy == request.auth.uid &&
+        data.createdAt is timestamp;
+    }
+
+    match /members/{memberCode} {
+      allow get: if isVerifiedUser() && isValidId(memberCode) && isValidMemberCode(memberCode);
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(memberCode) &&
+        isValidMemberCode(memberCode) &&
+        isValidMember(incoming()) &&
+        incoming().code == memberCode &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(memberCode) &&
+        isValidMemberCode(memberCode) &&
+        isValidMember(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedBy', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(memberCode);
+    }
+
+    match /checkins/{checkinId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(checkinId) &&
+        (isAdmin() || existing().createdByUid == request.auth.uid);
+      allow list: if isVerifiedUser() &&
+        (isAdmin() || resource.data.createdByUid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+        isValidId(checkinId) &&
+        isValidCheckIn(incoming()) &&
+        incoming().id == checkinId &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/members/$(incoming().memberCode));
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(checkinId);
+    }
+
+    match /settings/{settingId} {
+      allow get: if isVerifiedUser() && settingId == 'station';
+      allow list: if false;
+      allow create: if isAdmin() &&
+        settingId == 'station' &&
+        isValidStationSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        settingId == 'station' &&
+        isValidStationSettings(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'cameraFacing',
+          'scannerEnabled',
+          'autoResetSeconds',
+          'soundEnabled',
+          'mirrorCamera',
+          'updatedBy',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() &&
+        isValidId(adminUid) &&
+        (request.auth.uid == adminUid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(adminUid) &&
+        isValidAdminDoc(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminUid) && request.auth.uid != adminUid;
+    }
+  }
+}

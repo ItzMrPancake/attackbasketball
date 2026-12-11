@@ -4,6 +4,7 @@ import {
   Camera,
   Check,
   Clock,
+  Cloud,
   Copy,
   Download,
   FileSpreadsheet,
@@ -15,6 +16,7 @@ import {
   QrCode,
   RotateCcw,
   Search,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
@@ -55,22 +57,40 @@ interface AdminSettingsScreenProps {
   checkInLog: CheckInLogEntry[];
   roster: MemberRecord[];
   clearedRosterCount: number;
+  authReady?: boolean;
+  cloudUserEmail?: string | null;
+  isCloudSignedIn?: boolean;
+  isCloudAdmin?: boolean;
+  isCloudSigningIn?: boolean;
+  isPushingLocalToCloud?: boolean;
+  pendingLocalSyncCount?: number;
+  cloudAuthError?: string;
+  cloudSyncStatus?: string;
+  cloudSyncError?: string;
+  onCloudSignIn?: () => void;
+  onCloudSignOut?: () => void;
+  onPushLocalToCloud?: () => Promise<void> | void;
   onUpdateSettings: (partial: Partial<KioskSettings>) => void;
-  onClearLog: () => void;
-  onImportMembers: (imported: ImportedMemberInput[]) => {
-    addedMembers: MemberRecord[];
-    skippedCount: number;
-  };
-  onRemoveMember: (id: string) => void;
-  onClearRoster: () => void;
-  onUndoClearRoster: () => void;
+  onClearLog: () => Promise<void> | void;
+  onImportMembers: (imported: ImportedMemberInput[]) =>
+    | Promise<{
+        addedMembers: MemberRecord[];
+        skippedCount: number;
+      }>
+    | {
+        addedMembers: MemberRecord[];
+        skippedCount: number;
+      };
+  onRemoveMember: (id: string) => Promise<void> | void;
+  onClearRoster: () => Promise<void> | void;
+  onUndoClearRoster: () => Promise<void> | void;
   onDismissUndoRoster: () => void;
-  onReplaceFormattedRoster: (nextRoster: MemberRecord[]) => void;
+  onReplaceFormattedRoster: (nextRoster: MemberRecord[]) => Promise<void> | void;
   onApplyEncryptedSaveBundle: (bundle: {
     roster: MemberRecord[];
     checkInLog: CheckInLogEntry[];
     settings: KioskSettings;
-  }) => void;
+  }) => Promise<void> | void;
   onBackToCheckIn: () => void;
   onExitKioskMode: () => void;
 }
@@ -101,6 +121,19 @@ export function AdminSettingsScreen({
   checkInLog,
   roster,
   clearedRosterCount,
+  authReady = true,
+  cloudUserEmail = null,
+  isCloudSignedIn = false,
+  isCloudAdmin = false,
+  isCloudSigningIn = false,
+  isPushingLocalToCloud = false,
+  pendingLocalSyncCount = 0,
+  cloudAuthError = '',
+  cloudSyncStatus = '',
+  cloudSyncError = '',
+  onCloudSignIn,
+  onCloudSignOut,
+  onPushLocalToCloud,
   onUpdateSettings,
   onClearLog,
   onImportMembers,
@@ -200,7 +233,7 @@ export function AdminSettingsScreen({
         return;
       }
 
-      const { addedMembers, skippedCount } = onImportMembers(extracted);
+      const { addedMembers, skippedCount } = await onImportMembers(extracted);
       setImportMessage('');
       setPendingImages([]);
 
@@ -231,7 +264,7 @@ export function AdminSettingsScreen({
 
     try {
       const { nextRoster } = await formatExistingRosterWithAi(roster);
-      onReplaceFormattedRoster(nextRoster);
+      await onReplaceFormattedRoster(nextRoster);
       setRosterFormatStatus(
         `Formatted ${nextRoster.length} member${nextRoster.length === 1 ? '' : 's'} with AI.`
       );
@@ -299,11 +332,17 @@ export function AdminSettingsScreen({
       return;
     }
 
-    onApplyEncryptedSaveBundle(bundle);
-    setRestoreCodeInput('');
-    setSaveCodeStatus(
-      `Restored ${bundle.roster.length} member${bundle.roster.length === 1 ? '' : 's'} and ${bundle.checkInLog.length} log entries.`
-    );
+    try {
+      await onApplyEncryptedSaveBundle(bundle);
+      setRestoreCodeInput('');
+      setSaveCodeStatus(
+        `Restored ${bundle.roster.length} member${bundle.roster.length === 1 ? '' : 's'} and ${bundle.checkInLog.length} log entries.`
+      );
+    } catch (err) {
+      setSaveCodeError(
+        err instanceof Error ? err.message : 'Failed to apply restored save code.'
+      );
+    }
   };
 
   const handleExportLogCsv = () => {
@@ -388,8 +427,134 @@ export function AdminSettingsScreen({
 
         {activeTab === 'station' ? (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Left Column: Device & Timer Settings */}
+            {/* Left Column: Cloud Sync, Device & Timer Settings */}
             <div className="lg:col-span-5 space-y-6">
+              {/* Cloud Sync (Firebase Firestore) */}
+              <section
+                aria-labelledby="cloud-sync-heading"
+                className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Cloud className="w-5 h-5 text-[#173B8F]" aria-hidden="true" />
+                    <div>
+                      <h2
+                        id="cloud-sync-heading"
+                        className="font-display text-xl font-bold text-slate-900"
+                      >
+                        Cloud Sync (Firebase Firestore)
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        Sync member roster, recent logins, and station settings across all devices.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {!authReady ? (
+                  <div className="text-xs text-slate-500 flex items-center gap-2 py-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    <span>Checking sign-in status...</span>
+                  </div>
+                ) : isCloudSignedIn ? (
+                  <div className="space-y-3">
+                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                        <ShieldCheck
+                          className={`w-4 h-4 shrink-0 ${
+                            isCloudAdmin ? 'text-emerald-600' : 'text-amber-600'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {isCloudAdmin
+                            ? 'Admin Sync Active'
+                            : 'Signed-in Member Only'}
+                        </span>
+                      </div>
+                      <p className="text-xs font-mono text-slate-600 break-all">
+                        {cloudUserEmail}
+                      </p>
+                      {!isCloudAdmin && (
+                        <p className="text-xs text-amber-800 leading-relaxed pt-0.5">
+                          Sign in with an admin Google account (such as{' '}
+                          <span className="font-mono">blaise123bull@gmail.com</span>) to sync and
+                          manage the shared roster across devices.
+                        </p>
+                      )}
+                    </div>
+
+                    {isCloudAdmin && pendingLocalSyncCount > 0 && onPushLocalToCloud && (
+                      <button
+                        type="button"
+                        onClick={() => void onPushLocalToCloud()}
+                        disabled={isPushingLocalToCloud}
+                        className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-[#F26522] hover:bg-[#D95314] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                      >
+                        {isPushingLocalToCloud ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {isPushingLocalToCloud
+                            ? 'Syncing Local Data...'
+                            : `Push ${pendingLocalSyncCount} Local Item${
+                                pendingLocalSyncCount === 1 ? '' : 's'
+                              } to Firestore`}
+                        </span>
+                      </button>
+                    )}
+
+                    {cloudSyncError && (
+                      <p role="alert" className="text-xs font-medium text-red-600">
+                        {cloudSyncError}
+                      </p>
+                    )}
+                    {cloudSyncStatus && (
+                      <p role="status" className="text-xs font-medium text-emerald-700">
+                        {cloudSyncStatus}
+                      </p>
+                    )}
+
+                    {onCloudSignOut && (
+                      <button
+                        type="button"
+                        onClick={onCloudSignOut}
+                        className="w-full min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition-colors"
+                      >
+                        Sign Out of Google Sync
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {cloudAuthError && (
+                      <p role="alert" className="text-xs font-medium text-red-600">
+                        {cloudAuthError}
+                      </p>
+                    )}
+                    {onCloudSignIn && (
+                      <button
+                        type="button"
+                        onClick={onCloudSignIn}
+                        disabled={isCloudSigningIn}
+                        className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#173B8F] hover:bg-[#112D70] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                      >
+                        {isCloudSigningIn ? (
+                          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Cloud className="w-4 h-4" aria-hidden="true" />
+                        )}
+                        <span>
+                          {isCloudSigningIn ? 'Signing In...' : 'Sign in with Google'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </section>
+
               {/* Camera Selection & Scanner Toggle */}
               <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-5">
                 <div className="flex items-center justify-between gap-4">
@@ -568,7 +733,7 @@ export function AdminSettingsScreen({
                       Save &amp; Restore by Code
                     </h2>
                     <p className="text-xs text-slate-500">
-                      AES-256 encrypted local backup code — no database used.
+                      Portable AES-256 encrypted offline backup &amp; transfer code.
                     </p>
                   </div>
                 </div>
@@ -700,7 +865,7 @@ export function AdminSettingsScreen({
                   {checkInLog.length > 0 && (
                     <button
                       type="button"
-                      onClick={onClearLog}
+                      onClick={() => void onClearLog()}
                       aria-label="Clear check-in log"
                       className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:text-red-600 hover:border-red-200 hover:bg-red-50 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
                     >
@@ -930,7 +1095,7 @@ export function AdminSettingsScreen({
                         onClick={() => {
                           setRosterFormatError('');
                           setRosterFormatStatus('');
-                          onClearRoster();
+                          void onClearRoster();
                         }}
                         aria-label="Clear member roster"
                         className="min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:text-red-600 hover:border-red-200 hover:bg-red-50 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
@@ -957,10 +1122,11 @@ export function AdminSettingsScreen({
                       type="button"
                       onClick={() => {
                         setRosterFormatError('');
-                        onUndoClearRoster();
-                        setRosterFormatStatus(
-                          `Restored ${clearedRosterCount} member${clearedRosterCount === 1 ? '' : 's'}.`
-                        );
+                        void Promise.resolve(onUndoClearRoster()).then(() => {
+                          setRosterFormatStatus(
+                            `Restored ${clearedRosterCount} member${clearedRosterCount === 1 ? '' : 's'}.`
+                          );
+                        });
                       }}
                       className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-[#173B8F] hover:bg-[#112D70] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
                     >

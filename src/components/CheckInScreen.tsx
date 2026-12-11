@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  Cloud,
   Delete,
   Lock,
   UserCheck,
@@ -37,13 +38,18 @@ interface CheckInScreenProps {
   settings: KioskSettings;
   savedMobileMember: SavedMobileMember | null;
   pendingQuickConfirmation?: CheckInConfirmation | null;
+  authReady?: boolean;
+  isCloudSignedIn?: boolean;
+  isCloudSigningIn?: boolean;
+  cloudAuthError?: string;
+  onCloudSignIn?: () => void;
   onClearPendingQuickConfirmation?: () => void;
   onUpdateSettings: (partial: Partial<KioskSettings>) => void;
   onCompleteCheckIn: (params: {
     memberCode: string;
     memberName?: string;
     method: CheckInMethod;
-  }) => CompleteCheckInResult;
+  }) => Promise<CompleteCheckInResult> | CompleteCheckInResult;
   onForgetSavedMember: () => void;
   onRequestAdminSettings: () => void;
   onRequestExitKiosk: () => void;
@@ -55,6 +61,11 @@ export function CheckInScreen({
   settings,
   savedMobileMember,
   pendingQuickConfirmation = null,
+  authReady = true,
+  isCloudSignedIn = false,
+  isCloudSigningIn = false,
+  cloudAuthError = '',
+  onCloudSignIn,
   onClearPendingQuickConfirmation,
   onUpdateSettings,
   onCompleteCheckIn,
@@ -66,6 +77,8 @@ export function CheckInScreen({
   const [memberInput, setMemberInput] = useState('');
   const [inputError, setInputError] = useState('');
   const [qrError, setQrError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = React.useRef(false);
   const lastRejectedQrRef = React.useRef<{ code: string; at: number } | null>(null);
   const [confirmation, setConfirmation] = useState<CheckInConfirmation | null>(
     pendingQuickConfirmation
@@ -130,9 +143,9 @@ export function CheckInScreen({
     setMemberInput('');
   };
 
-  const handleKeypadSubmit = (e: React.FormEvent) => {
+  const handleKeypadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (confirmation) return;
+    if (confirmation || submittingRef.current) return;
 
     const validation = validateMemberCode(memberInput);
     if (!validation.valid) {
@@ -140,67 +153,90 @@ export function CheckInScreen({
       return;
     }
 
-    const attempt = onCompleteCheckIn({
-      memberCode: validation.code,
-      method: 'keypad',
-    });
-    if (!attempt.ok) {
-      setInputError(attempt.error);
-      return;
-    }
-
-    setInputError('');
-    setQrError('');
-    if (settings.soundEnabled) playCheckInChime();
-    setConfirmation(attempt.confirmation);
-  };
-
-  const handleQuickSignIn = () => {
-    if (!savedMobileMember || mode !== 'mobile' || confirmation) return;
-    const attempt = onCompleteCheckIn({
-      memberCode: savedMobileMember.code,
-      memberName: savedMobileMember.name,
-      method: 'keypad',
-    });
-    if (!attempt.ok) {
-      setInputError(attempt.error);
-      return;
-    }
-
-    setInputError('');
-    setQrError('');
-    if (settings.soundEnabled) playCheckInChime();
-    setConfirmation(attempt.confirmation);
-  };
-
-  const handleQrDetected = useCallback(
-    (decodedText: string) => {
-      if (mode !== 'kiosk' || confirmation) return;
-      const extracted = extractMemberCodeFromQrText(decodedText);
-      if (!extracted) return;
-
-      const attempt = onCompleteCheckIn({
-        memberCode: extracted.memberCode,
-        method: 'qr',
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    try {
+      const attempt = await onCompleteCheckIn({
+        memberCode: validation.code,
+        method: 'keypad',
       });
       if (!attempt.ok) {
-        const now = Date.now();
-        const prev = lastRejectedQrRef.current;
-        if (!prev || prev.code !== extracted.memberCode || now - prev.at > 2500) {
-          lastRejectedQrRef.current = { code: extracted.memberCode, at: now };
-          setQrError(attempt.error);
-        }
+        setInputError(attempt.error);
         return;
       }
 
-      lastRejectedQrRef.current = null;
       setInputError('');
       setQrError('');
       if (settings.soundEnabled) playCheckInChime();
-      setConfirmation({
-        ...attempt.confirmation,
-        rawQrText: extracted.rawText,
+      setConfirmation(attempt.confirmation);
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleQuickSignIn = async () => {
+    if (!savedMobileMember || mode !== 'mobile' || confirmation || submittingRef.current) {
+      return;
+    }
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    try {
+      const attempt = await onCompleteCheckIn({
+        memberCode: savedMobileMember.code,
+        memberName: savedMobileMember.name,
+        method: 'keypad',
       });
+      if (!attempt.ok) {
+        setInputError(attempt.error);
+        return;
+      }
+
+      setInputError('');
+      setQrError('');
+      if (settings.soundEnabled) playCheckInChime();
+      setConfirmation(attempt.confirmation);
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleQrDetected = useCallback(
+    async (decodedText: string) => {
+      if (mode !== 'kiosk' || confirmation || submittingRef.current) return;
+      const extracted = extractMemberCodeFromQrText(decodedText);
+      if (!extracted) return;
+
+      submittingRef.current = true;
+      setIsSubmitting(true);
+      try {
+        const attempt = await onCompleteCheckIn({
+          memberCode: extracted.memberCode,
+          method: 'qr',
+        });
+        if (!attempt.ok) {
+          const now = Date.now();
+          const prev = lastRejectedQrRef.current;
+          if (!prev || prev.code !== extracted.memberCode || now - prev.at > 2500) {
+            lastRejectedQrRef.current = { code: extracted.memberCode, at: now };
+            setQrError(attempt.error);
+          }
+          return;
+        }
+
+        lastRejectedQrRef.current = null;
+        setInputError('');
+        setQrError('');
+        if (settings.soundEnabled) playCheckInChime();
+        setConfirmation({
+          ...attempt.confirmation,
+          rawQrText: extracted.rawText,
+        });
+      } finally {
+        submittingRef.current = false;
+        setIsSubmitting(false);
+      }
     },
     [confirmation, mode, onCompleteCheckIn, settings.soundEnabled]
   );
@@ -296,12 +332,12 @@ export function CheckInScreen({
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={handleQuickSignIn}
-                  disabled={Boolean(confirmation)}
+                  onClick={() => void handleQuickSignIn()}
+                  disabled={Boolean(confirmation) || isSubmitting}
                   className="flex-1 sm:flex-initial min-h-[46px] px-5 py-2.5 rounded-xl bg-[#F26522] hover:bg-[#D95314] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
                 >
                   <UserCheck className="w-4 h-4" aria-hidden="true" />
-                  <span>Quick Sign In</span>
+                  <span>{isSubmitting ? 'Checking In...' : 'Quick Sign In'}</span>
                 </button>
                 <button
                   type="button"
@@ -313,6 +349,33 @@ export function CheckInScreen({
                   <span>Forget</span>
                 </button>
               </div>
+            </div>
+          )}
+
+          {/* Optional Mobile Cloud Sign-In prompt when not signed into Google */}
+          {mode === 'mobile' && authReady && !isCloudSignedIn && onCloudSignIn && (
+            <div className="mb-6 bg-white rounded-2xl border border-slate-200 px-4 py-3.5 shadow-sm flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Cloud className="w-4 h-4 text-[#173B8F] shrink-0" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-slate-700">
+                    Sign in with Google to sync your check-in with the front desk.
+                  </p>
+                  {cloudAuthError && (
+                    <p role="alert" className="text-xs font-medium text-red-600 mt-0.5">
+                      {cloudAuthError}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onCloudSignIn}
+                disabled={isCloudSigningIn}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#173B8F] hover:bg-[#112D70] disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+              >
+                {isCloudSigningIn ? 'Signing In...' : 'Sign in with Google'}
+              </button>
             </div>
           )}
 
@@ -332,7 +395,7 @@ export function CheckInScreen({
                   cameraFacing={settings.cameraFacing}
                   mirrorCamera={settings.mirrorCamera}
                   onChangeCameraFacing={handleCameraFacingChange}
-                  onQrDetected={handleQrDetected}
+                  onQrDetected={(text) => void handleQrDetected(text)}
                 />
                 {qrError && (
                   <p role="alert" className="mt-2.5 px-1 text-sm font-medium text-red-600">
@@ -426,10 +489,10 @@ export function CheckInScreen({
                 <div className="mt-5">
                   <button
                     type="submit"
-                    disabled={Boolean(confirmation)}
+                    disabled={Boolean(confirmation) || isSubmitting}
                     className="w-full min-h-[52px] px-5 py-3 rounded-xl bg-[#F26522] hover:bg-[#D95314] active:scale-[0.99] disabled:opacity-60 text-white font-semibold text-base transition-all whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F26522]"
                   >
-                    Check In
+                    {isSubmitting ? 'Checking In...' : 'Check In'}
                   </button>
                 </div>
               </form>

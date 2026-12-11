@@ -1,0 +1,196 @@
+{
+  "entities": {
+    "Member": {
+      "title": "Member",
+      "description": "Registered Attack Basketball member authorized for kiosk and mobile check-in.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "Unique uppercase alphanumeric check-in code (also used as document ID).",
+          "minLength": 3,
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Formatted display name of the basketball member.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID of the admin user who created or updated this roster entry.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the member was added to the roster."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the member record was last modified."
+        }
+      },
+      "required": ["code", "name", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "CheckIn": {
+      "title": "CheckIn",
+      "description": "Immutable court check-in log entry synced across kiosk and mobile devices.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique check-in document identifier.",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "memberCode": {
+          "type": "string",
+          "description": "Code of the registered member checking in.",
+          "minLength": 3,
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9-]+$"
+        },
+        "memberName": {
+          "type": "string",
+          "description": "Display name of the member at the time of check-in.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "method": {
+          "type": "string",
+          "description": "Check-in input method.",
+          "enum": ["qr", "keypad"]
+        },
+        "mode": {
+          "type": "string",
+          "description": "Station mode where check-in occurred.",
+          "enum": ["mobile", "kiosk"]
+        },
+        "timestampLabel": {
+          "type": "string",
+          "description": "Formatted local time label shown in the Recent Check-In Log.",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "createdByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the device session recording this check-in.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the check-in occurred."
+        }
+      },
+      "required": [
+        "id",
+        "memberCode",
+        "memberName",
+        "method",
+        "mode",
+        "timestampLabel",
+        "createdByUid",
+        "createdAt"
+      ]
+    },
+    "StationSettings": {
+      "title": "StationSettings",
+      "description": "Shared Attack Basketball kiosk and scanner configuration.",
+      "type": "object",
+      "properties": {
+        "cameraFacing": {
+          "type": "string",
+          "description": "Active scanner camera facing mode.",
+          "enum": ["environment", "user"]
+        },
+        "scannerEnabled": {
+          "type": "boolean",
+          "description": "Whether the live QR camera scanner is enabled in kiosk mode."
+        },
+        "autoResetSeconds": {
+          "type": "integer",
+          "description": "Seconds before the confirmation dialog resets (1 to 15)."
+        },
+        "soundEnabled": {
+          "type": "boolean",
+          "description": "Whether the check-in audio chime plays."
+        },
+        "mirrorCamera": {
+          "type": "boolean",
+          "description": "Whether the camera preview is horizontally mirrored."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID of the admin who updated station settings.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last settings change."
+        }
+      },
+      "required": [
+        "cameraFacing",
+        "scannerEnabled",
+        "autoResetSeconds",
+        "soundEnabled",
+        "mirrorCamera",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized staff UID granted admin roster and kiosk configuration privileges.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "Verified Google email address for staff display.",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "addedBy": {
+          "type": "string",
+          "description": "UID of the admin who authorized this staff account.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when staff admin access was granted."
+        }
+      },
+      "required": ["email", "addedBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/members/{memberCode}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Registered member roster synced across kiosk and staff devices; readable individually by verified users for check-in validation."
+    },
+    "/checkins/{checkinId}": {
+      "schema": { "$ref": "#/entities/CheckIn" },
+      "description": "Append-only check-in log entries referencing an existing /members/{memberCode} document."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StationSettings" },
+      "description": "Shared kiosk station configuration document stored at /settings/station."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Staff admin allowlist entries for multi-device administration."
+    }
+  }
+}
