@@ -22,6 +22,7 @@ import {
   normalizeRoster,
   normalizeSettings,
   shouldSavePersonalQuickSignIn,
+  sortRosterByCode,
   verifyAdminPin,
   verifyKioskPin,
 } from './utils/checkinLogic';
@@ -43,6 +44,9 @@ export default function App() {
 
   const [settings, setSettings] = useState<KioskSettings>(DEFAULT_SETTINGS);
   const [roster, setRoster] = useState<MemberRecord[]>(DEFAULT_MEMBER_ROSTER);
+  const [clearedRosterBackup, setClearedRosterBackup] = useState<MemberRecord[] | null>(
+    null
+  );
   const [savedMobileMember, setSavedMobileMember] = useState<SavedMobileMember | null>(null);
   const [checkInLog, setCheckInLog] = useState<CheckInLogEntry[]>(INITIAL_CHECKIN_LOG);
   const [authCredentials, setAuthCredentials] = useState<EncryptedCredentialVault>(
@@ -64,12 +68,14 @@ export default function App() {
       const [
         storedSettings,
         storedRoster,
+        storedUndoRoster,
         storedLog,
         storedMobileMember,
         storedAuth,
       ] = await Promise.all([
         loadEncryptedStorage<Partial<KioskSettings>>(ENCRYPTED_STORAGE_KEYS.settings),
         loadEncryptedStorage<unknown>(ENCRYPTED_STORAGE_KEYS.roster),
+        loadEncryptedStorage<unknown>(ENCRYPTED_STORAGE_KEYS.undoRoster),
         loadEncryptedStorage<unknown>(ENCRYPTED_STORAGE_KEYS.checkInLog),
         loadEncryptedStorage<Partial<SavedMobileMember>>(
           ENCRYPTED_STORAGE_KEYS.savedMobileMember
@@ -87,6 +93,13 @@ export default function App() {
 
       if (storedRoster) {
         setRoster(normalizeRoster(storedRoster));
+      }
+
+      if (storedUndoRoster) {
+        const normalizedUndo = normalizeRoster(storedUndoRoster);
+        if (normalizedUndo.length > 0) {
+          setClearedRosterBackup(normalizedUndo);
+        }
       }
 
       if (storedLog) {
@@ -139,6 +152,18 @@ export default function App() {
     if (!storageHydrated) return;
     void saveEncryptedStorage(ENCRYPTED_STORAGE_KEYS.roster, roster);
   }, [roster, storageHydrated]);
+
+  useEffect(() => {
+    if (!storageHydrated) return;
+    if (clearedRosterBackup && clearedRosterBackup.length > 0) {
+      void saveEncryptedStorage(
+        ENCRYPTED_STORAGE_KEYS.undoRoster,
+        clearedRosterBackup
+      );
+    } else {
+      removeEncryptedStorage(ENCRYPTED_STORAGE_KEYS.undoRoster);
+    }
+  }, [clearedRosterBackup, storageHydrated]);
 
   useEffect(() => {
     if (!storageHydrated) return;
@@ -243,7 +268,28 @@ export default function App() {
   };
 
   const handleClearRoster = () => {
+    if (roster.length === 0) return;
+    setClearedRosterBackup(roster);
     setRoster([]);
+  };
+
+  const handleUndoClearRoster = () => {
+    if (!clearedRosterBackup || clearedRosterBackup.length === 0) return;
+    if (roster.length === 0) {
+      setRoster(sortRosterByCode(clearedRosterBackup));
+    } else {
+      const merged = mergeImportedMembers(roster, clearedRosterBackup);
+      setRoster(merged.nextRoster);
+    }
+    setClearedRosterBackup(null);
+  };
+
+  const handleDismissUndoRoster = () => {
+    setClearedRosterBackup(null);
+  };
+
+  const handleReplaceFormattedRoster = (nextRoster: MemberRecord[]) => {
+    setRoster(sortRosterByCode(nextRoster));
   };
 
   const handleApplyEncryptedSaveBundle = (bundle: {
@@ -304,11 +350,15 @@ export default function App() {
           settings={settings}
           checkInLog={checkInLog}
           roster={roster}
+          clearedRosterCount={clearedRosterBackup?.length ?? 0}
           onUpdateSettings={handleUpdateSettings}
           onClearLog={() => setCheckInLog([])}
           onImportMembers={handleImportMembers}
           onRemoveMember={handleRemoveMember}
           onClearRoster={handleClearRoster}
+          onUndoClearRoster={handleUndoClearRoster}
+          onDismissUndoRoster={handleDismissUndoRoster}
+          onReplaceFormattedRoster={handleReplaceFormattedRoster}
           onApplyEncryptedSaveBundle={handleApplyEncryptedSaveBundle}
           onBackToCheckIn={() => setScreen('checkin')}
           onExitKioskMode={handleExitKioskMode}

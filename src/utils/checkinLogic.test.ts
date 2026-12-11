@@ -5,10 +5,12 @@ import {
   DEFAULT_SETTINGS,
   DEMO_QR_PASSES,
   INITIAL_CHECKIN_LOG,
+  applyFormattedRoster,
   clampAutoResetSeconds,
   createCheckInEntry,
   createEncryptedSaveCode,
   extractMemberCodeFromQrText,
+  formatMemberName,
   mergeImportedMembers,
   parseEncryptedSaveCode,
   parseMemberTextList,
@@ -236,3 +238,35 @@ test('createEncryptedSaveCode and parseEncryptedSaveCode roundtrip code-ordered 
 
   assert.equal(await parseEncryptedSaveCode('ATK1.invalid.code'), null);
 });
+
+test('formatMemberName normalizes casing, spacing, particles, Mc/O\' prefixes, and suffixes', () => {
+  assert.equal(formatMemberName('  jordan   BELL '), 'Jordan Bell');
+  assert.equal(formatMemberName("liam o'connor"), "Liam O'Connor");
+  assert.equal(formatMemberName('maya mcdonald jr'), 'Maya McDonald Jr.');
+  assert.equal(formatMemberName('carlos de la cruz iii'), 'Carlos de la Cruz III');
+  assert.equal(formatMemberName('jean-luc picard'), 'Jean-Luc Picard');
+  assert.equal(formatMemberName('   '), '');
+});
+
+test('applyFormattedRoster updates member names while preserving IDs/codes and sorting ascending by code', () => {
+  const existing = [
+    { id: 'mem-3050', name: '  jordan   BELL ', code: '3050' },
+    { id: 'mem-1020', name: 'alex rivera', code: '1020' },
+    { id: 'mem-2040', name: 'CHRIS PAULSON JR', code: '2040' },
+  ];
+
+  const formatted = applyFormattedRoster(existing, [
+    { id: 'mem-3050', name: 'Jordan Bell', code: '3050' },
+    { id: 'mem-1020', name: 'Alex Rivera', code: '1020' },
+  ]);
+
+  assert.deepEqual(
+    formatted.map((m) => ({ id: m.id, name: m.name, code: m.code })),
+    [
+      { id: 'mem-1020', name: 'Alex Rivera', code: '1020' },
+      { id: 'mem-2040', name: 'Chris Paulson Jr.', code: '2040' },
+      { id: 'mem-3050', name: 'Jordan Bell', code: '3050' },
+    ]
+  );
+});
+

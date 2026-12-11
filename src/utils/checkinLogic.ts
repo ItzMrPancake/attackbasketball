@@ -529,3 +529,76 @@ export async function parseEncryptedSaveCode(code: string): Promise<{
     settings: normalizeSettings(parsed.settings),
   };
 }
+
+const NAME_PARTICLES = new Set(['da', 'de', 'del', 'della', 'di', 'du', 'la', 'le', 'van', 'von']);
+const NAME_SUFFIXES = new Set(['ii', 'iii', 'iv', 'jr', 'jr.', 'sr', 'sr.']);
+
+function capitalizeWord(word: string, isFirst: boolean): string {
+  const lower = word.toLowerCase();
+  if (NAME_SUFFIXES.has(lower)) {
+    if (lower === 'jr' || lower === 'jr.') return 'Jr.';
+    if (lower === 'sr' || lower === 'sr.') return 'Sr.';
+    return lower.toUpperCase();
+  }
+  if (!isFirst && NAME_PARTICLES.has(lower)) {
+    return lower;
+  }
+  // Handle hyphenated or apostrophe names (O'Connor, Jean-Luc)
+  return word
+    .split(/(-|')/)
+    .map((segment) => {
+      if (segment === '-' || segment === "'") return segment;
+      if (!segment) return segment;
+      if (/^mc[a-z]{2,}/i.test(segment)) {
+        return `Mc${segment.charAt(2).toUpperCase()}${segment.slice(3).toLowerCase()}`;
+      }
+      return segment.charAt(0).toUpperCase() + segment.slice(1).toLowerCase();
+    })
+    .join('');
+}
+
+export function formatMemberName(rawName: string): string {
+  const collapsed = rawName.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '';
+  return collapsed
+    .split(' ')
+    .map((word, idx) => capitalizeWord(word, idx === 0))
+    .join(' ');
+}
+
+export function applyFormattedRoster(
+  existingRoster: MemberRecord[],
+  formattedItems: Array<{ id?: string; name: string; code?: string }>
+): MemberRecord[] {
+  const byId = new Map<string, { name: string; code?: string }>();
+  const byCode = new Map<string, { name: string; code?: string }>();
+
+  for (const item of formattedItems) {
+    const cleanName = item.name.replace(/\s+/g, ' ').trim();
+    if (!cleanName) continue;
+    const cleanCode = item.code ? sanitizeMemberCode(item.code) : '';
+    if (item.id) {
+      byId.set(item.id, { name: cleanName, code: cleanCode || undefined });
+    }
+    if (cleanCode) {
+      byCode.set(cleanCode, { name: cleanName, code: cleanCode });
+    }
+  }
+
+  const updated = existingRoster.map((member) => {
+    const match = byId.get(member.id) ?? byCode.get(member.code);
+    if (!match) {
+      return {
+        ...member,
+        name: formatMemberName(member.name),
+      };
+    }
+    return {
+      ...member,
+      name: match.name,
+    };
+  });
+
+  return sortRosterByCode(updated);
+}
+

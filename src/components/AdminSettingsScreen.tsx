@@ -11,7 +11,9 @@ import {
   KeyRound,
   Loader2,
   LogOut,
+  RotateCcw,
   Search,
+  Sparkles,
   Trash2,
   Upload,
   Users,
@@ -30,7 +32,10 @@ import {
   createEncryptedSaveCode,
   parseEncryptedSaveCode,
 } from '../utils/checkinLogic';
-import { importMembersClientSide } from '../utils/clientRosterImporter';
+import {
+  formatExistingRosterWithAi,
+  importMembersWithAi,
+} from '../utils/clientRosterImporter';
 
 interface PendingImage {
   id: string;
@@ -45,6 +50,7 @@ interface AdminSettingsScreenProps {
   settings: KioskSettings;
   checkInLog: CheckInLogEntry[];
   roster: MemberRecord[];
+  clearedRosterCount: number;
   onUpdateSettings: (partial: Partial<KioskSettings>) => void;
   onClearLog: () => void;
   onImportMembers: (imported: ImportedMemberInput[]) => {
@@ -53,6 +59,9 @@ interface AdminSettingsScreenProps {
   };
   onRemoveMember: (id: string) => void;
   onClearRoster: () => void;
+  onUndoClearRoster: () => void;
+  onDismissUndoRoster: () => void;
+  onReplaceFormattedRoster: (nextRoster: MemberRecord[]) => void;
   onApplyEncryptedSaveBundle: (bundle: {
     roster: MemberRecord[];
     checkInLog: CheckInLogEntry[];
@@ -87,11 +96,15 @@ export function AdminSettingsScreen({
   settings,
   checkInLog,
   roster,
+  clearedRosterCount,
   onUpdateSettings,
   onClearLog,
   onImportMembers,
   onRemoveMember,
   onClearRoster,
+  onUndoClearRoster,
+  onDismissUndoRoster,
+  onReplaceFormattedRoster,
   onApplyEncryptedSaveBundle,
   onBackToCheckIn,
   onExitKioskMode,
@@ -99,13 +112,16 @@ export function AdminSettingsScreen({
   const [activeTab, setActiveTab] = useState<'station' | 'roster'>('station');
   const [logFilter, setLogFilter] = useState<'all' | 'qr' | 'keypad'>('all');
 
-  // Roster import state
+  // Roster import & AI format state
   const [importMessage, setImportMessage] = useState('');
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
   const [isImporting, setIsImporting] = useState(false);
   const [importProgress, setImportProgress] = useState('');
   const [importError, setImportError] = useState('');
   const [importStatus, setImportStatus] = useState('');
+  const [isFormattingRoster, setIsFormattingRoster] = useState(false);
+  const [rosterFormatStatus, setRosterFormatStatus] = useState('');
+  const [rosterFormatError, setRosterFormatError] = useState('');
   const [rosterSearch, setRosterSearch] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -159,12 +175,16 @@ export function AdminSettingsScreen({
 
     setIsImporting(true);
     setImportProgress('');
+    setRosterFormatError('');
+    setRosterFormatStatus('');
     try {
-      const extracted = await importMembersClientSide({
+      const { members: extracted } = await importMembersWithAi({
         message: importMessage,
         images: pendingImages.map((img) => ({
           id: img.id,
           name: img.name,
+          mimeType: img.mimeType,
+          data: img.data,
           previewUrl: img.previewUrl,
         })),
         onProgress: (label) => setImportProgress(label),
@@ -185,7 +205,7 @@ export function AdminSettingsScreen({
         );
       } else {
         setImportStatus(
-          `Imported ${addedMembers.length} member${addedMembers.length === 1 ? '' : 's'} with check-in codes${
+          `Formatted & imported ${addedMembers.length} member${addedMembers.length === 1 ? '' : 's'} with check-in codes${
             skippedCount > 0 ? ` (${skippedCount} duplicate skipped)` : ''
           }.`
         );
@@ -195,6 +215,27 @@ export function AdminSettingsScreen({
     } finally {
       setIsImporting(false);
       setImportProgress('');
+    }
+  };
+
+  const handleAiFormatRoster = async () => {
+    if (roster.length === 0 || isFormattingRoster) return;
+    setRosterFormatError('');
+    setRosterFormatStatus('');
+    setIsFormattingRoster(true);
+
+    try {
+      const { nextRoster } = await formatExistingRosterWithAi(roster);
+      onReplaceFormattedRoster(nextRoster);
+      setRosterFormatStatus(
+        `Formatted ${nextRoster.length} member${nextRoster.length === 1 ? '' : 's'} with AI.`
+      );
+    } catch (err) {
+      setRosterFormatError(
+        err instanceof Error ? err.message : 'Failed to format roster with AI.'
+      );
+    } finally {
+      setIsFormattingRoster(false);
     }
   };
 
@@ -798,8 +839,8 @@ export function AdminSettingsScreen({
                     </>
                   ) : (
                     <>
-                      <Upload className="w-4 h-4" aria-hidden="true" />
-                      <span>Import Members</span>
+                      <Sparkles className="w-4 h-4" aria-hidden="true" />
+                      <span>Import &amp; Format with AI</span>
                     </>
                   )}
                 </button>
@@ -821,8 +862,8 @@ export function AdminSettingsScreen({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 w-full sm:w-auto">
-                  <div className="relative flex-1 sm:w-56">
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                  <div className="relative flex-1 sm:w-48">
                     <Search
                       className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                       aria-hidden="true"
@@ -837,18 +878,90 @@ export function AdminSettingsScreen({
                     />
                   </div>
                   {roster.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={onClearRoster}
-                      aria-label="Clear member roster"
-                      className="min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:text-red-600 hover:border-red-200 hover:bg-red-50 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Clear</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleAiFormatRoster}
+                        disabled={isFormattingRoster}
+                        aria-label="AI Format roster"
+                        className="min-h-[40px] px-3 py-1.5 rounded-xl border border-[#173B8F]/30 bg-[#173B8F]/5 hover:bg-[#173B8F]/10 disabled:opacity-60 text-xs font-semibold text-[#173B8F] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        {isFormattingRoster ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>{isFormattingRoster ? 'Formatting...' : 'AI Format'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRosterFormatError('');
+                          setRosterFormatStatus('');
+                          onClearRoster();
+                        }}
+                        aria-label="Clear member roster"
+                        className="min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:text-red-600 hover:border-red-200 hover:bg-red-50 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Clear</span>
+                      </button>
+                    </>
                   )}
                 </div>
               </div>
+
+              {/* Undo Clear Roster Banner */}
+              {clearedRosterCount > 0 && (
+                <div
+                  role="status"
+                  className="px-6 py-3.5 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <p className="text-sm font-medium text-amber-950">
+                    Cleared {clearedRosterCount} member{clearedRosterCount === 1 ? '' : 's'} from the roster.
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRosterFormatError('');
+                        onUndoClearRoster();
+                        setRosterFormatStatus(
+                          `Restored ${clearedRosterCount} member${clearedRosterCount === 1 ? '' : 's'}.`
+                        );
+                      }}
+                      className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-[#173B8F] hover:bg-[#112D70] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Undo Clear</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onDismissUndoRoster}
+                      aria-label="Dismiss undo banner"
+                      className="min-w-[36px] min-h-[36px] rounded-lg text-amber-800 hover:bg-amber-200/60 flex items-center justify-center transition-colors"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {(rosterFormatError || rosterFormatStatus) && (
+                <div className="px-6 py-2.5 border-b border-slate-100 bg-slate-50/70">
+                  {rosterFormatError && (
+                    <p role="alert" className="text-xs font-medium text-red-600">
+                      {rosterFormatError}
+                    </p>
+                  )}
+                  {rosterFormatStatus && (
+                    <p role="status" className="text-xs font-medium text-emerald-700">
+                      {rosterFormatStatus}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {filteredRoster.length === 0 ? (
                 <div className="px-6 py-16 text-center">

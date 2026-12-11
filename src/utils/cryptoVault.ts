@@ -261,6 +261,7 @@ export function isEncryptedToken(value: string | null | undefined): boolean {
 export const ENCRYPTED_STORAGE_KEYS = {
   settings: 'attack_bball_settings_e1',
   roster: 'attack_bball_roster_e1',
+  undoRoster: 'attack_bball_undo_roster_e1',
   checkInLog: 'attack_bball_log_e1',
   savedMobileMember: 'attack_bball_mobile_pass_e1',
   authCredentials: 'attack_bball_auth_e1',
