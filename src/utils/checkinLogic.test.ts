@@ -171,6 +171,17 @@ test('parseMemberTextList parses comma, newline, numbered, and code-paired text 
   ]);
 });
 
+test('parseMemberTextList cleans OCR table rows, tabs, pipes, and screenshot noise', () => {
+  const parsed = parseMemberTextList(
+    '9:41 AM\nMember Name | Member Code\nAlex Rivera | 1020\n2040\tChris Paulson\nJordan Bell\nAttack Basketball'
+  );
+  assert.deepEqual(parsed, [
+    { name: 'Alex Rivera', code: '1020' },
+    { code: '2040', name: 'Chris Paulson' },
+    { name: 'Jordan Bell' },
+  ]);
+});
+
 test('encryptJsonPayload and decryptJsonPayload encrypt with AES-GCM and reject tampering', async () => {
   const secretPayload = { name: 'Jordan Bell', code: '3050' };
   const token = await encryptJsonPayload(secretPayload);

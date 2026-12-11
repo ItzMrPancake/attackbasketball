@@ -330,8 +330,26 @@ export function extractMemberCodeFromQrText(decodedText: string): {
  * Parses a pasted roster message or list of names (with optional codes) locally
  * when running on static hosting such as GitHub Pages without a backend API.
  */
+const OCR_NOISE_LINES = new Set([
+  'roster',
+  'member roster',
+  'members',
+  'member name',
+  'member code',
+  'name',
+  'code',
+  'names',
+  'players',
+  'attack basketball',
+  'check in',
+  'check-in',
+]);
+
 export function parseMemberTextList(text: string): ImportedMemberInput[] {
-  const normalized = text.replace(/\r\n/g, '\n').trim();
+  const normalized = text
+    .replace(/\r\n/g, '\n')
+    .replace(/[\t|│]+/g, ' - ')
+    .trim();
   if (!normalized) return [];
 
   // Split by newlines first, then commas/semicolons
@@ -344,7 +362,7 @@ export function parseMemberTextList(text: string): ImportedMemberInput[] {
 
   for (let chunk of chunks) {
     // Strip leading bullets or list numbers ("1. ", "2) ", "- ", "* ")
-    chunk = chunk.replace(/^(?:\d+[.)]\s+|[-*•]\s+)/, '').trim();
+    chunk = chunk.replace(/^(?:\d+[.)]\s+|[-*•]+\s+)/, '').trim();
     if (!chunk) continue;
 
     // Strip common casual lead-in phrases before a colon (e.g. "Roster: Jordan Bell")
@@ -353,29 +371,52 @@ export function parseMemberTextList(text: string): ImportedMemberInput[] {
       chunk = colonLeadMatch[1].trim();
     }
 
+    // Collapse repeated spaces and trim stray separator edges
+    chunk = chunk.replace(/\s+/g, ' ').replace(/^[-–:]+\s*|\s*[-–:]+$/g, '').trim();
+    if (!chunk) continue;
+
+    // Ignore phone timestamps / UI headers / table titles (including multi-column headers)
+    if (/^\d{1,2}:\d{2}(?:\s*[ap]m)?$/i.test(chunk)) continue;
+    const headerParts = chunk
+      .split(/\s+[-–]\s+/)
+      .map((part) => part.trim().toLowerCase())
+      .filter(Boolean);
+    if (
+      OCR_NOISE_LINES.has(chunk.toLowerCase()) ||
+      (headerParts.length > 0 && headerParts.every((part) => OCR_NOISE_LINES.has(part)))
+    ) {
+      continue;
+    }
+
     // Match "#1042 Jordan Bell" or "1042 - Jordan Bell"
     const leadingCodeMatch = chunk.match(/^#?([A-Za-z0-9-]{3,12})\s*[-–:]?\s+([A-Za-z][A-Za-z' .-]{1,})$/);
     if (leadingCodeMatch && /\d/.test(leadingCodeMatch[1])) {
-      results.push({
-        code: sanitizeMemberCode(leadingCodeMatch[1]),
-        name: leadingCodeMatch[2].replace(/\s+/g, ' ').trim(),
-      });
+      const cleanName = leadingCodeMatch[2].replace(/\s+/g, ' ').trim();
+      if (!OCR_NOISE_LINES.has(cleanName.toLowerCase())) {
+        results.push({
+          code: sanitizeMemberCode(leadingCodeMatch[1]),
+          name: cleanName,
+        });
+      }
       continue;
     }
 
     // Match "Jordan Bell #1042" or "Jordan Bell - 1042" or "Jordan Bell (1042)"
     const trailingCodeMatch = chunk.match(/^([A-Za-z][A-Za-z' .-]{1,}?)\s*(?:[-–:(]+\s*#?|#)([A-Za-z0-9-]{3,12})\)?$/);
     if (trailingCodeMatch && /\d/.test(trailingCodeMatch[2])) {
-      results.push({
-        name: trailingCodeMatch[1].replace(/\s+/g, ' ').trim(),
-        code: sanitizeMemberCode(trailingCodeMatch[2]),
-      });
+      const cleanName = trailingCodeMatch[1].replace(/\s+/g, ' ').trim();
+      if (!OCR_NOISE_LINES.has(cleanName.toLowerCase())) {
+        results.push({
+          name: cleanName,
+          code: sanitizeMemberCode(trailingCodeMatch[2]),
+        });
+      }
       continue;
     }
 
-    // Name-only entry
+    // Name-only entry (require at least 2 alphabetic characters and skip obvious single-char OCR noise)
     const cleanName = chunk.replace(/\s+/g, ' ').trim();
-    if (/[A-Za-z]{2,}/.test(cleanName)) {
+    if (/[A-Za-z]{2,}/.test(cleanName) && cleanName.length >= 3 && !OCR_NOISE_LINES.has(cleanName.toLowerCase())) {
       results.push({ name: cleanName });
     }
   }

@@ -29,8 +29,8 @@ import {
   MemberRecord,
   createEncryptedSaveCode,
   parseEncryptedSaveCode,
-  parseMemberTextList,
 } from '../utils/checkinLogic';
+import { importMembersClientSide } from '../utils/clientRosterImporter';
 
 interface PendingImage {
   id: string;
@@ -103,6 +103,7 @@ export function AdminSettingsScreen({
   const [importMessage, setImportMessage] = useState('');
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
   const [isImporting, setIsImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState('');
   const [importError, setImportError] = useState('');
   const [importStatus, setImportStatus] = useState('');
   const [rosterSearch, setRosterSearch] = useState('');
@@ -157,44 +158,17 @@ export function AdminSettingsScreen({
     }
 
     setIsImporting(true);
+    setImportProgress('');
     try {
-      const response = await fetch('./api/import-members', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: importMessage.trim(),
-          images: pendingImages.map((img) => ({
-            mimeType: img.mimeType,
-            data: img.data,
-          })),
-        }),
+      const extracted = await importMembersClientSide({
+        message: importMessage,
+        images: pendingImages.map((img) => ({
+          id: img.id,
+          name: img.name,
+          previewUrl: img.previewUrl,
+        })),
+        onProgress: (label) => setImportProgress(label),
       });
-
-      let extracted: ImportedMemberInput[] = [];
-
-      // Static hosting (e.g., GitHub Pages) returns 404/405 for POST ./api/import-members
-      if (response.status === 404 || response.status === 405) {
-        if (pendingImages.length > 0 && !importMessage.trim()) {
-          throw new Error(
-            'Picture extraction requires the Node backend. On GitHub Pages, paste member names into the Message box above.'
-          );
-        }
-        extracted = parseMemberTextList(importMessage);
-        if (pendingImages.length > 0 && extracted.length > 0) {
-          // Proceed with extracted text names while noting images were skipped on static hosting
-        }
-      } else {
-        const payload = (await response.json()) as {
-          members?: ImportedMemberInput[];
-          error?: string;
-        };
-
-        if (!response.ok) {
-          throw new Error(payload.error || 'Import request failed.');
-        }
-
-        extracted = Array.isArray(payload.members) ? payload.members : [];
-      }
 
       if (extracted.length === 0) {
         setImportError('No member names were found in the message or pictures.');
@@ -220,6 +194,7 @@ export function AdminSettingsScreen({
       setImportError(err instanceof Error ? err.message : 'Failed to import members.');
     } finally {
       setIsImporting(false);
+      setImportProgress('');
     }
   };
 
@@ -819,7 +794,7 @@ export function AdminSettingsScreen({
                   {isImporting ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                      <span>Extracting Members...</span>
+                      <span>{importProgress || 'Extracting Members...'}</span>
                     </>
                   ) : (
                     <>
